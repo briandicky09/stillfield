@@ -312,7 +312,12 @@ export function toSarif(reports: Report[], baseDir = process.cwd()): object {
                   artifactLocation: {
                     uri: /^[a-z]+:\/\//i.test(r.media.source)
                       ? r.media.source
-                      : relative(baseDir, r.media.source).split('\\').join('/'),
+                      : relative(baseDir, r.media.source)
+                          .split('\\')
+                          .join('/')
+                          .split('/')
+                          .map((part) => encodeURIComponent(part))
+                          .join('/'),
                   },
                 },
               },

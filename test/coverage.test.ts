@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import { OUT, runCli, writeClip } from './helpers.ts';
-import { SARIF_RULE_IDS } from '../src/node/screen.ts';
+import { SARIF_RULE_IDS, toSarif } from '../src/node/screen.ts';
 import { passthroughArgs, probe } from '../src/node/ffmpeg.ts';
 import { isApng } from '../src/node/sources.ts';
 
@@ -190,6 +190,30 @@ test('every reason code has a SARIF rule', () => {
   const all = [...union.matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
   assert.ok(all.length >= 14);
   assert.deepEqual([...all].sort(), [...SARIF_RULE_IDS].sort());
+});
+
+test('SARIF artifactLocation.uri percent-encodes spaces and reserved path characters', () => {
+  const makeReport = (source: string) =>
+    ({
+      tool: { version: '0.1.0' },
+      media: { source },
+      reasons: [{ code: 'general-flash', level: 'fail', message: 'flash detected' }],
+    }) as Parameters<typeof toSarif>[0][number];
+  const base = join('/tmp', 'stillfield-sarif');
+  const sarif = toSarif(
+    [
+      makeReport(join(base, 'my flash 100%.gif')),
+      makeReport(join(base, 'sub dir', 'a#b?c 100%.gif')),
+      makeReport('https://example.com/my%20clip.mp4'),
+    ],
+    base,
+  );
+  const uris = sarif.runs[0].results.map((r) => r.locations[0].physicalLocation.artifactLocation.uri);
+  assert.deepEqual(uris, [
+    'my%20flash%20100%25.gif',
+    'sub%20dir/a%23b%3Fc%20100%25.gif',
+    'https://example.com/my%20clip.mp4',
+  ]);
 });
 
 test('older ffmpeg builds get -vsync instead of -fps_mode', () => {
