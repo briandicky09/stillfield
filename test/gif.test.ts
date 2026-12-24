@@ -295,3 +295,17 @@ test('flashing between white and an index that is not in the table fails', () =>
   const r = runCli([file, '--display', '1024x768', '--no-color']);
   assert.equal(r.code, 1, r.stdout + r.stderr);
 });
+
+test('a plain text extension is skipped and consumes its graphic control block', () => {
+  const plain = rawGif(1, 1, WHITE_RED, [{ w: 1, h: 1, index: 1 }]);
+  const at = 13 + WHITE_RED.length; // the first block after the colour table
+  // control block: disposal 2, delay 0.5 s, index 1 transparent. Then a plain text block with the text "A".
+  const control = [0x21, 0xf9, 4, 0x09, 50, 0, 1, 0];
+  const text = [0x21, 0x01, 12, 0, 0, 0, 0, 1, 0, 1, 0, 8, 8, 0, 1, 1, 65, 0];
+  const bytes = new Uint8Array([...plain.subarray(0, at), ...control, ...text, ...plain.subarray(at)]);
+  const gif = decodeGif(bytes);
+  assert.equal(gif.frames.length, 1);
+  assert.deepEqual(gif.delays, decodeGif(plain).delays);
+  assert.deepEqual(gif.frames[0], decodeGif(plain).frames[0]);
+  assert.equal(gif.truncated, false);
+});

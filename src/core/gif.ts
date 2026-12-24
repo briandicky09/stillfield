@@ -41,8 +41,10 @@ export function decodeGif(
 ): GifFrames {
   const bg = opts.background ?? [255, 255, 255];
   const clamp = opts.clampDelays ?? true;
-  const reader = new omggif.GifReader(bytes as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
   const blocks = readBlocks(bytes);
+  // omggif throws on plain text blocks. Browsers do not show them, so they are cut out first.
+  const data = withoutRanges(bytes, blocks.plainText);
+  const reader = new omggif.GifReader(data as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
   const n = reader.numFrames();
   // Browsers make the picture as large as its first frame needs, whatever size the file states.
   const first = n > 0 ? reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
@@ -69,7 +71,7 @@ export function decodeGif(
     // 4 is not in the standard; browsers treat it as 3
     const restore = info.disposal === 3 || info.disposal === 4;
     if (restore) saved = canvas.slice();
-    if (!drawImage(bytes, info, canvas, width, height)) damagedFrames++;
+    if (!drawImage(data, info, canvas, width, height)) damagedFrames++;
     // flatten onto the background
     const out = new Uint8Array(width * height * 4);
     for (let p = 0; p < canvas.length; p += 4) {
@@ -232,11 +234,28 @@ interface GifBlocks {
   loopCount: number | null;
   /** Per image: whether a graphic control block (delay, transparency, disposal) belongs to it. */
   control: boolean[];
+  /** Start and end (exclusive) of every plain text block. */
+  plainText: [number, number][];
+}
+
+/** A copy of the bytes without the given ranges, which are in order and do not overlap. */
+function withoutRanges(b: Uint8Array, ranges: [number, number][]): Uint8Array {
+  if (ranges.length === 0) return b;
+  const out = new Uint8Array(b.length);
+  let from = 0;
+  let to = 0;
+  for (const [start, end] of ranges) {
+    out.set(b.subarray(from, start), to);
+    to += start - from;
+    from = end;
+  }
+  out.set(b.subarray(from), to);
+  return out.subarray(0, to + b.length - from);
 }
 
 /** Walks the GIF block structure (header, colour tables, extensions, images). */
 function readBlocks(b: Uint8Array): GifBlocks {
-  const out: GifBlocks = { trailer: false, loopCount: null, control: [] };
+  const out: GifBlocks = { trailer: false, loopCount: null, control: [], plainText: [] };
   let control = false;
   if (b.length < 13) return out;
   let p = 13;
@@ -257,6 +276,7 @@ function readBlocks(b: Uint8Array): GifBlocks {
       return out;
     }
     if (id === 0x21) {
+      const start = p - 1;
       const label = b[p++];
       if (label === 0xf9) control = true;
       // Browsers read the loop count from both names, in any sub-block whose id is 1 (2 is a buffer size).
@@ -265,6 +285,10 @@ function readBlocks(b: Uint8Array): GifBlocks {
         if (label === 0xff && n === 11) loops = /^(NETSCAPE2|ANIMEXTS1)\.0$/.test(String.fromCharCode(...b.subarray(at, at + n)));
         else if (loops && n >= 3 && (b[at] & 7) === 1) out.loopCount = b[at + 1] | (b[at + 2] << 8);
       });
+      if (label === 0x01) {
+        out.plainText.push([start, Math.min(p, b.length)]);
+        control = false; // a control block before plain text is used up by it
+      }
       if (!closed) return out;
     } else if (id === 0x2c) {
       out.control.push(control);
