@@ -8,7 +8,7 @@ export interface GifFrames {
   frames: Uint8Array[];
   /** Display duration of each frame in seconds, after browser style clamping. */
   delays: number[];
-  /** omggif loop count: null means play once, 0 means loop forever, n means n extra loops. */
+  /** Loop count: null means play once, 0 means loop forever, n means n extra loops. */
   loopCount: number | null;
   /** True when at least one delay of 0 or 0.01 s was raised to 0.1 s. */
   delayClamped: boolean;
@@ -33,6 +33,7 @@ export function decodeGif(
   const bg = opts.background ?? [255, 255, 255];
   const clamp = opts.clampDelays ?? true;
   const reader = new omggif.GifReader(bytes as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
+  const blocks = readBlocks(bytes);
   const width = reader.width;
   const height = reader.height;
   const n = reader.numFrames();
@@ -74,15 +75,7 @@ export function decodeGif(
       canvas.set(saved);
     }
   }
-  let loopCount: number | null = null;
-  try {
-    const lc = reader.loopCount();
-    loopCount = lc === undefined ? null : lc;
-  } catch {
-    loopCount = null;
-  }
-  const truncated = !reachesTrailer(bytes);
-  return { width, height, frames, delays, loopCount, delayClamped, transparent, truncated };
+  return { width, height, frames, delays, loopCount: blocks.loopCount, delayClamped, transparent, truncated: !blocks.trailer };
 }
 
 /**
@@ -114,38 +107,54 @@ export function loopGifFrames(
   return out;
 }
 
-/**
- * Walks the GIF block structure (header, colour tables, extensions, images) and says whether it reaches the trailer
- * block. Anything after the trailer is not looked at.
- */
-export function reachesTrailer(b: Uint8Array): boolean {
-  if (b.length < 13) return false;
+/** What omggif does not tell, read from the block structure. */
+interface GifBlocks {
+  /** Whether the blocks reach the trailer. Anything after the trailer is not looked at. */
+  trailer: boolean;
+  /** Loop count: null when no loop marker was found, 0 for ever, n for n extra loops. */
+  loopCount: number | null;
+}
+
+/** Walks the GIF block structure (header, colour tables, extensions, images). */
+function readBlocks(b: Uint8Array): GifBlocks {
+  const out: GifBlocks = { trailer: false, loopCount: null };
+  if (b.length < 13) return out;
   let p = 13;
   if (b[10] & 0x80) p += 3 * (1 << ((b[10] & 0x07) + 1));
-  const subBlocks = (): boolean => {
+  const subBlocks = (each?: (start: number, length: number) => void): boolean => {
     while (p < b.length) {
       const n = b[p++];
       if (n === 0) return true;
+      each?.(p, n);
       p += n;
     }
     return false;
   };
   while (p < b.length) {
     const id = b[p++];
-    if (id === 0x3b) return true;
+    if (id === 0x3b) {
+      out.trailer = true;
+      return out;
+    }
     if (id === 0x21) {
-      p++; // label
-      if (!subBlocks()) return false;
+      const label = b[p++];
+      // Browsers read the loop count from both names, in any sub-block whose id is 1 (2 is a buffer size).
+      let loops = false;
+      const closed = subBlocks((at, n) => {
+        if (label === 0xff && n === 11) loops = /^(NETSCAPE2|ANIMEXTS1)\.0$/.test(String.fromCharCode(...b.subarray(at, at + n)));
+        else if (loops && n >= 3 && (b[at] & 7) === 1) out.loopCount = b[at + 1] | (b[at + 2] << 8);
+      });
+      if (!closed) return out;
     } else if (id === 0x2c) {
-      if (p + 9 > b.length) return false;
+      if (p + 9 > b.length) return out;
       const flags = b[p + 8];
       p += 9;
       if (flags & 0x80) p += 3 * (1 << ((flags & 0x07) + 1));
       p++; // LZW minimum code size
-      if (!subBlocks()) return false;
+      if (!subBlocks()) return out;
     } else {
-      return false;
+      return out;
     }
   }
-  return false;
+  return out;
 }

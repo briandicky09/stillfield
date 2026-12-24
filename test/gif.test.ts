@@ -58,6 +58,34 @@ test('looping covers at least two loops and 6 s, including the wrap', () => {
   assert.equal(loopGifFrames(once).length, 3);
 });
 
+/** Screens a decoded GIF the way the command line does, 200 x 200 CSS px. */
+function screenGif(bytes: Uint8Array) {
+  const gif = decodeGif(bytes);
+  const a = new FlashAnalyzer({ width: gif.width, height: gif.height, displayWidth: 200, displayHeight: 200, sampled: false });
+  for (const s of loopGifFrames(gif)) a.push(gif.frames[s.frame], s.t);
+  return a.finish();
+}
+
+/** Black and white in turn, every 0.1 s: 5 flashes a second while looping. */
+const flashing = (n = 4, delay = 10) => makeGif(8, 8, Array.from({ length: n }, (_, i) => ({ color: i % 2, delay })));
+
+test('every loop marker browsers follow is followed', () => {
+  const netscape = flashing();
+  const at = Buffer.from(netscape).indexOf('NETSCAPE2.0');
+  const animexts = netscape.slice();
+  animexts.set(Buffer.from('ANIMEXTS1.0'), at);
+  // a second sub-block (the buffer size) before or after the loop count
+  const buffer = [5, 2, 0, 0, 0, 0];
+  const after = Buffer.concat([netscape.slice(0, at + 15), Buffer.from(buffer), netscape.slice(at + 15)]);
+  const before = Buffer.concat([netscape.slice(0, at + 11), Buffer.from(buffer), netscape.slice(at + 11)]);
+  for (const [name, bytes] of Object.entries({ netscape, animexts, after, before })) {
+    assert.equal(decodeGif(new Uint8Array(bytes)).loopCount, 0, name);
+    assert.equal(screenGif(new Uint8Array(bytes)).wcag231, 'fail', name);
+  }
+  assert.equal(decodeGif(makeGif(4, 4, [{ color: 0, delay: 5 }], 3)).loopCount, 3);
+  assert.equal(decodeGif(makeGif(4, 4, [{ color: 0, delay: 5 }], null)).loopCount, null);
+});
+
 test('Chromium plays 0 and 1 hundredth delays at about 100 ms, and 2 hundredths unchanged', async () => {
   // Headless Chromium advances GIFs only when it renders, so the page is sampled with screenshots. A two colour
   // toggle cannot be measured that way on a slow host: when a screenshot round trip takes longer than the frame
