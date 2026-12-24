@@ -295,3 +295,18 @@ test('flashing between white and an index that is not in the table fails', () =>
   const r = runCli([file, '--display', '1024x768', '--no-color']);
   assert.equal(r.code, 1, r.stdout + r.stderr);
 });
+
+test('a plain text extension changes nothing, also behind a graphic control block', () => {
+  const raw = rawGif(1, 1, WHITE_RED, [{ w: 1, h: 1, index: 1 }]);
+  const at = 13 + WHITE_RED.length + 19; // after the colour table and the loop block
+  // remove rawGif's own 8 byte control block, or it replaces the one added below
+  const plain = new Uint8Array([...raw.subarray(0, at), ...raw.subarray(at + 8)]);
+  // control block: disposal 2, delay 0.5 s, index 1 transparent. Then a plain text block with the text "A".
+  const control = [0x21, 0xf9, 4, 0x09, 50, 0, 1, 0];
+  const text = [0x21, 0x01, 12, 0, 0, 0, 0, 1, 0, 1, 0, 8, 8, 0, 1, 1, 65, 0];
+  const withBlocks = (...blocks: number[]) => decodeGif(new Uint8Array([...plain.subarray(0, at), ...blocks, ...plain.subarray(at)]));
+  assert.deepEqual(withBlocks(...text), decodeGif(plain));
+  // Chrome and Firefox skip the text and use the control block for the image that follows.
+  assert.deepEqual(withBlocks(...control, ...text), withBlocks(...control));
+  assert.notDeepEqual(withBlocks(...control).frames, decodeGif(plain).frames);
+});
