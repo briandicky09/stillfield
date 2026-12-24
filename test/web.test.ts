@@ -272,3 +272,14 @@ test('a URL with a bare % in its name is screened and shown as is', async () => 
   await page.waitForFunction(() => /my clip\.gif/.test(document.getElementById('media-line')?.textContent ?? ''), null, { timeout: 60000 });
   await page.close();
 });
+
+test('a video that switches between black and transparent is screened over white, not over its last frame', async () => {
+  const file = join(OUT, 'web-alpha.webm');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i',
+    "color=black@0:s=320x240:r=24:d=2,format=rgba,drawbox=c=black@1:t=fill:replace=1:enable='lt(mod(n\\,6)\\,3)'",
+    '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const page = await dropFile(file);
+  assert.deepEqual(page.errors, []);
+  assert.equal(page.verdict, 'Fail');
+});

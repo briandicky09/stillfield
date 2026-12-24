@@ -185,6 +185,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const rate = await detectFrameRate(blob);
     signal.throwIfAborted();
     const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
+    const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const reasons: Reason[] = [];
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
     if (!rate) {
@@ -198,7 +199,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       reasons.push({
         code: 'sample-rate',
         level: 'warn',
-        message: `The video has ${own} frames a second (its frame rate) but was sampled at ${fps} fps, so flashing between the samples can be missed. ${cli}`,
+        message: `The video has ${own} frames a second (its frame rate) but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
       });
     }
     if (!lengthKnown) {
@@ -224,7 +225,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const canvas = new OffscreenCanvas(fw, fh);
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const notes = [
-      `Decoded by this browser and sampled at ${Number.isInteger(fps) ? fps : fps.toFixed(3)} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
+      `Decoded by this browser and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
     runJob(signal, async (w) => {
       try {
@@ -240,6 +241,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             v.addEventListener('seeked', () => res(), { once: true });
             v.currentTime = target;
           });
+          // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
+          // as for GIFs, not from the frame before.
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, fw, fh);
           ctx.drawImage(v, 0, 0, fw, fh);
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);

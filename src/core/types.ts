@@ -23,6 +23,8 @@ export interface AnalyzerOptions {
   areaLimit?: number;
   /** Linear R+G+B under which a colour is treated as black for the red test. Default 0.01. Set 0 to disable. */
   redBlackFloor?: number;
+  /** A change counts only when its darker side is under this relative luminance. Default 0.8, the WCAG rule. */
+  darkLimit?: number;
   /** Keep a per frame timeline in the report (default true). */
   timeline?: boolean;
   /** Free form description of the media, copied into the report. */
@@ -60,6 +62,7 @@ export interface Reason {
     | 'low-frame-rate'
     | 'too-short'
     | 'small-frame'
+    | 'hdr-flash'
     | 'incomplete'
     | 'sample-rate'
     | 'uncontrolled-content'

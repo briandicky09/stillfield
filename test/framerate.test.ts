@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT } from './helpers.ts';
 import { detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
+import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
   const f = join(OUT, name);
@@ -28,7 +29,7 @@ for (const rate of ['24', '30', '30000/1001', '60000/1001', '60']) {
       const r = await detectFrameRate(await openAsBlob(f));
       assert.ok(r, `${ext} ${rate}: no rate`);
       assert.ok(Math.abs(r!.fps - want) < 0.01, `${ext} ${rate}: ${r!.fps}`);
-      assert.ok(r!.maxFps >= r!.fps - 1e-9);
+      assert.ok(Math.abs(r!.maxFps - r!.fps) < 1e-9, `${ext} ${rate}: up to ${r!.maxFps}`);
     }
   });
 }
@@ -78,4 +79,19 @@ test('short frames between long ones set the fastest rate, so a strobe is not ta
   assert.equal(rare.maxFps, 8);
   const rounded = mp4Rate(movie(Array.from({ length: 48 }, (_, i) => (i % 3 ? 42 : 41))))!;
   assert.equal(rounded.maxFps, rounded.fps);
+});
+
+test('a WebM with short frames between long ones is not taken for its average rate', async () => {
+  // DefaultDuration holds one number, the average. Two pictures a second, and in the fourth second 10 flashes of 20 ms.
+  const times = Array.from({ length: 34 }, (_, i) => (i < 6 ? i * 500 : i < 26 ? 3000 + Math.floor((i - 6) / 2) * 100 + (i % 2) * 20 : (i - 18) * 500));
+  const file = (ms: number[], average: number) => new Blob([
+    timedRgbHeader(2, 2, average),
+    ...ms.map((t) => Buffer.concat([timedRgbFrameHeader(12, t * 1000, 1000), Buffer.alloc(12)])),
+  ]);
+  const strobe = await detectFrameRate(file(times, 8 / 34));
+  assert.ok(Math.abs(strobe!.fps - 4.25) < 0.01, String(strobe!.fps));
+  assert.ok(strobe!.maxFps > 45 && strobe!.maxFps <= 50, String(strobe!.maxFps));
+  // a constant rate whose times are rounded to 1 ms, stored out of order, stays what it is
+  const steady = await detectFrameRate(file(Array.from({ length: 60 }, (_, i) => Math.round(((i ^ 1) * 1000) / 45)), 1 / 45));
+  assert.equal(steady!.maxFps, steady!.fps);
 });

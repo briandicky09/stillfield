@@ -71,7 +71,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
-| `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent GIF and PNG pixels, near black floor for the red test. |
+| `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent pixels in GIF, PNG and video, near black floor for the red test. |
 | `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line output; plain text. |
 
 Exit codes: 0 no failure found, 1 a failure (or a warning with `--strict`), 2 could not run, or could not read the
@@ -147,7 +147,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 
 ### Proof
 
-- `npm test` runs about 150 tests (unit, end to end, browser): colour maths against hand computed values, 23 synthetic
+- `npm test` runs about 190 tests (unit, end to end, browser): colour maths against hand computed values, 23 synthetic
   clips, 21 with known answers and 2 for characterisation (full screen 2 and 4 flashes a second, small area,
   saturated red at constant luminance, red starting from an in between pink, smooth red fades, slow fades, smooth
   multi frame fades, borderlines at exactly 3 a second and at 85% and 117% of the area limit, counter phase flashing,
@@ -166,8 +166,12 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 
 - Fast motion of high contrast detail (fast scrolling text, a pan across stripes) changes each cell's luminance and
   can be counted as flashing. Analysers that use region mean luminance count less of it.
-- Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB by ffmpeg
-  without tone mapping, so it is approximate. Viewing distance, display brightness and zoom are unknown.
+- Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB with 203 cd/m2
+  as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. Viewing distance, display
+  brightness and zoom are unknown.
+- Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
+  steady stripes in the frames and is not seen.
+- A file with several video tracks is screened on the one players show first; the report says so.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside
   shadow roots. Animated images (animated SVG files too), SVG animation, iframes and closed shadow roots declared in
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files

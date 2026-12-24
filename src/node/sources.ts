@@ -4,8 +4,9 @@ import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifMessage, decodeGif, loopGifFrames } from '../core/gif.ts';
 import type { MediaInfo, Reason } from '../core/types.ts';
-import { decodeVideo, probe } from './ffmpeg.ts';
+import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
+import { flatten, HDR_WHITE_NITS } from './pixels.ts';
 
 export type DisplaySpec = 'auto' | 'native' | 'fullscreen' | { width: number; height: number };
 
@@ -19,7 +20,7 @@ export interface OpenOptions {
   settle?: number;
   /** Analyse GIFs while looping (default true). */
   loop?: boolean;
-  /** Background for transparent GIF and PNG pixels (default white). */
+  /** Background for transparent pixels (default white). */
   background?: [number, number, number];
   /** Stop reading a video after this many seconds. */
   maxSeconds?: number;
@@ -46,7 +47,9 @@ export interface Source {
   status?: DecodeStatus;
   /** Reasons the source found while producing frames (read after the frames have been consumed). */
   reasons?: import('../core/types.ts').Reason[];
-  frames: AsyncIterable<{ data: Uint8Array; t: number }>;
+  /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
+  hdr?: boolean;
+  frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
 export const REFERENCE = { width: 1024, height: 768 };
@@ -119,13 +122,27 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
   const width = Math.max(2, Math.round(d.width / 2) * 2);
   const height = Math.max(2, Math.round(d.height / 2) * 2);
   const notes: string[] = [];
-  if (/smpte2084|arib-std-b67/i.test(info.transfer) || /bt2020/i.test(info.primaries)) {
+  const hdr = /^(?:smpte2084|arib-std-b67)$/.test(info.transfer);
+  if (hdr) {
     notes.push(
-      `HDR or wide gamut source (${info.transfer || info.primaries}); converted to sRGB by ffmpeg without tone mapping, so luminance values are approximate. WCAG asks for HDR to be tested against ITU-R BT.1702.`,
+      `HDR source (${info.transfer}); converted to sRGB with ${HDR_WHITE_NITS} cd/m2 as white and brighter light clipped. Flashes in the brighter light were checked with the HDR rule of ITU-R BT.1702.`,
     );
+  } else if (/^(?:bt2020|smpte432)$/.test(info.primaries)) {
+    notes.push(`Wide gamut source (${info.primaries}); converted to sRGB, with colours outside it clipped.`);
   }
   if (info.rotation) notes.push(`The video carries a ${info.rotation} degree display rotation; it was screened as shown (${info.width} x ${info.height}).`);
+  if (info.pixelAspect !== 1) notes.push(`The video's pixels are not square; it was screened in the shape it is shown in (${info.width} x ${info.height}).`);
+  if (info.interlaced) notes.push('Interlaced video, screened frame by frame. A flash that changes with every field looks like steady stripes in the frames and is not seen.');
+  if (info.videoStreams > 1) notes.push(`The file holds ${info.videoStreams} video tracks; only the one that players show first was screened.`);
   notes.push('Decoded by ffmpeg and treated as sRGB.');
+  const reasons: Reason[] = [];
+  if (info.alpha && /^vp[89]$/.test(info.codec) && !vpxDecoder(info.codec)) {
+    reasons.push({
+      code: 'incomplete',
+      level: 'warn',
+      message: 'The video has transparent parts, but this ffmpeg was built without libvpx and cannot read them, so it was screened as if it were opaque.',
+    });
+  }
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   const capped = !!opts.maxSeconds && info.videoDuration !== null && info.videoDuration > opts.maxSeconds;
   return {
@@ -145,8 +162,18 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
       capped,
     },
     status,
-    frames: decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status }),
+    reasons,
+    hdr,
+    frames: (async function* () {
+      yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background });
+      if (status.transparent) notes.push(transparentNote('The video has', opts.background));
+    })(),
   };
+}
+
+function transparentNote(subject: string, background?: [number, number, number]): string {
+  const colour = background ? `#${background.map((v) => v.toString(16).padStart(2, '0')).join('')}` : 'white';
+  return `${subject} transparent pixels; they were screened over ${colour} (set the colour they are shown on with --background).`;
 }
 
 function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {
@@ -225,27 +252,6 @@ function readPng(file: string): PNG {
   return PNG.sync.read(buf);
 }
 
-/** Composites RGBA over a background colour; returns RGB and whether any pixel was not opaque. */
-function flatten(rgba: Uint8Array, bg: [number, number, number]): { rgb: Uint8Array; transparent: boolean } {
-  const rgb = new Uint8Array((rgba.length / 4) * 3);
-  let transparent = false;
-  for (let p = 0, q = 0; p < rgba.length; p += 4, q += 3) {
-    const a = rgba[p + 3];
-    if (a === 255) {
-      rgb[q] = rgba[p];
-      rgb[q + 1] = rgba[p + 1];
-      rgb[q + 2] = rgba[p + 2];
-    } else {
-      transparent = true;
-      // straight alpha over the background, in sRGB values as browsers composite images
-      rgb[q] = Math.round((rgba[p] * a + bg[0] * (255 - a)) / 255);
-      rgb[q + 1] = Math.round((rgba[p + 1] * a + bg[1] * (255 - a)) / 255);
-      rgb[q + 2] = Math.round((rgba[p + 2] * a + bg[2] * (255 - a)) / 255);
-    }
-  }
-  return { rgb, transparent };
-}
-
 function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number]): Source {
   const files = statSync(path).isDirectory()
     ? readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).sort(naturalSort).map((f) => join(path, f))
@@ -265,9 +271,7 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
       const f = flatten(new Uint8Array(png.data.buffer, png.data.byteOffset, png.data.length), bg);
       if (f.transparent && !noted) {
         noted = true;
-        notes.push(
-          `The PNG files have transparent pixels; they were screened over ${background ? `#${bg.map((v) => v.toString(16).padStart(2, '0')).join('')}` : 'white'} (set the colour they are shown on with --background).`,
-        );
+        notes.push(transparentNote('The PNG files have', background));
       }
       yield { data: f.rgb, t: i / fps };
     }

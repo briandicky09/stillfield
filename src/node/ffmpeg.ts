@@ -1,6 +1,7 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
 import { mp4LastSampleTiming } from './mp4-timing.ts';
+import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
 
 export class ToolMissingError extends Error {}
@@ -42,9 +43,14 @@ export function passthroughArgs(v = ffmpegVersion()): string[] {
 }
 
 export interface Probe {
+  /** Size the picture is shown at, in square pixels and after rotation. */
   width: number;
   height: number;
+  /** Shape of the stored pixels, width over height (1 when the file does not say). */
+  pixelAspect: number;
   fps: number;
+  /** Each frame holds two fields, taken one after the other. */
+  interlaced: boolean;
   duration: number;
   /** Length of the video stream itself when the file says (not the container, which can include longer audio). */
   videoDuration: number | null;
@@ -53,12 +59,19 @@ export interface Probe {
   pixFmt: string;
   transfer: string;
   primaries: string;
+  /** The colour matrix the file names ('' when it names none). */
+  matrix: string;
+  /** The video has transparency. */
+  alpha: boolean;
   hasAudio: boolean;
   /** The input container start time, used to align copied audio to decoded video timestamps. */
   startTime?: number;
   videoStartTime?: number;
   /** The video track's native duration in the MOV family, before any fallback estimates. */
   movDuration?: number;
+  /** Position of the video stream in the file, for ffmpeg's -map, and how many moving pictures the file holds. */
+  streamIndex: number;
+  videoStreams: number;
   /** Container track ID of the selected video stream, when the format reports a numeric ID. */
   videoTrackId?: number;
   /** Codec of the first audio stream ('' when there is none). */
@@ -73,22 +86,34 @@ function ratio(s: string | undefined): number {
   return b ? a / b : a || 0;
 }
 
+/** Pixel formats with an alpha channel, as ffmpeg names them. */
+const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
+
 export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries:stream_side_data_list:stream_tags=rotate,DURATION:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
   const j = JSON.parse(r.stdout);
-  const v = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'video');
+  // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
+  // its first picture as a stream of one frame.
+  const videos = (j.streams || []).filter((s: { codec_type: string; disposition?: { attached_pic?: number } }) =>
+    s.codec_type === 'video' && !s.disposition?.attached_pic);
+  const moving = videos.filter((s: { nb_frames?: string }) => s.nb_frames !== '1');
+  const pool = moving.length ? moving : videos;
+  const v = pool.find((s: { disposition?: { default?: number } }) => s.disposition?.default) ?? pool[0];
   if (!v) throw new Error(`${file} has no video stream`);
+  if (!(v.width > 0 && v.height > 0)) throw new Error(`the picture size of ${file} could not be read; try a newer ffmpeg`);
   const fps = ratio(v.avg_frame_rate) || ratio(v.r_frame_rate) || 30;
   const sideRot = (v.side_data_list || []).find((d: { rotation?: number }) => typeof d.rotation === 'number')?.rotation;
   const rotation = Number(sideRot ?? v.tags?.rotate ?? 0) || 0;
   // ffmpeg rotates frames while decoding, so a quarter turn swaps the picture's width and height
   const quarter = Math.abs(Math.round(rotation / 90)) % 2 === 1;
+  const pixelAspect = ratio(String(v.sample_aspect_ratio ?? '').replace(':', '/')) || 1;
+  const shownWidth = Math.max(1, Math.round(v.width * pixelAspect));
   const audio = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'audio');
   const hasAudio = !!audio;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
@@ -116,10 +141,12 @@ export function probe(file: string): Probe {
             ? Number(j.format.duration)
             : null;
   return {
-    width: quarter ? v.height : v.width,
-    height: quarter ? v.width : v.height,
+    width: quarter ? v.height : shownWidth,
+    height: quarter ? shownWidth : v.height,
+    pixelAspect,
     rotation,
     fps,
+    interlaced: /^(?:tt|bb|tb|bt)$/.test(v.field_order ?? ''),
     duration: Number(v.duration || j.format?.duration || 0),
     videoDuration,
     frames,
@@ -127,10 +154,14 @@ export function probe(file: string): Probe {
     pixFmt: v.pix_fmt || '',
     transfer: v.color_transfer || '',
     primaries: v.color_primaries || '',
+    matrix: /^(?:unknown|unspecified|reserved)?$/.test(v.color_space ?? '') ? '' : v.color_space,
+    alpha: ALPHA_FORMAT.test(v.pix_fmt ?? '') || v.tags?.alpha_mode === '1',
     hasAudio,
     startTime: Number(j.format?.start_time) || 0,
     videoStartTime,
     movDuration,
+    streamIndex: v.index ?? 0,
+    videoStreams: pool.length,
     videoTrackId,
     audioCodec: audio?.codec_name || '',
   };
@@ -138,6 +169,8 @@ export function probe(file: string): Probe {
 
 export interface DecodedFrame {
   data: Uint8Array;
+  /** HDR video only: the light of each pixel for the BT.1702 rule (see flashSteps). */
+  steps?: Float32Array;
   t: number;
   /** Presentation time relative to the input container, before subtracting the first video timestamp. */
   sourceTime: number;
@@ -158,6 +191,8 @@ export interface DecodeStatus {
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
   errors: string[];
+  /** Whether a pixel was see-through, so the background showed. */
+  transparent?: boolean;
 }
 
 /**
@@ -166,30 +201,51 @@ export interface DecodeStatus {
  */
 const DECODE_ERROR = /^(?:(?:\[[^\]]+\]\s*)+.*(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)|Error while decoding)/i;
 
+let vpxCache: string | undefined;
+/** ffmpeg's own VP8 and VP9 decoders drop the alpha layer of a WebM file; libvpx reads it. */
+export function vpxDecoder(codec: string): string | null {
+  vpxCache ??= spawnSync(bin('ffmpeg'), ['-hide_banner', '-decoders'], { encoding: 'utf8' }).stdout ?? '';
+  const name = codec === 'vp9' ? 'libvpx-vp9' : 'libvpx';
+  return new RegExp(`\\s${name}\\s`).test(vpxCache) ? name : null;
+}
+
+/** The colour matrix to read YUV with when the file names none: BT.709 for HD (ffmpeg would take BT.601 for any size). */
+function inputMatrix(info: Probe, hdr: boolean): string {
+  if (info.matrix) return '';
+  if (hdr || info.primaries === 'bt2020') return ':in_color_matrix=bt2020';
+  return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
+}
+
 /**
- * Decodes a video to rgb24 frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
+ * Decodes a video to 8 bit sRGB frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
  * Frames keep their own timing (variable frame rate is preserved).
  */
 export async function* decodeVideo(
   file: string,
   width: number,
   height: number,
-  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus },
+  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number] },
 ): AsyncGenerator<DecodedFrame> {
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   const { info } = opts;
   const fps = info.fps > 0 ? info.fps : 30;
-  const args = ['-hide_banner', '-nostdin', '-loglevel', 'info', '-i', file];
+  const toSrgb = srgbConverter(info.transfer, info.primaries);
+  const channels = info.alpha ? 4 : 3;
+  const format = toSrgb ? (info.alpha ? 'rgba64le' : 'rgb48le') : info.alpha ? 'rgba' : 'rgb24';
+  const args = ['-hide_banner', '-nostdin', '-loglevel', 'info'];
+  const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
+  if (vpx) args.push('-c:v', vpx);
+  args.push('-i', file);
   if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
-    '-an', '-sn', '-dn',
-    '-vf', `scale=${width}:${height}:flags=area,showinfo`,
+    '-map', `0:${info.streamIndex}`,
+    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
     ...passthroughArgs(),
-    '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+    '-f', 'rawvideo', '-pix_fmt', format, 'pipe:1',
   );
   const p = spawn(bin('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  const frameBytes = width * height * 3;
+  const frameBytes = width * height * channels * (toSrgb ? 2 : 1);
   const times: number[] = [];
   const durations: number[] = [];
   let timeBase = 0;
@@ -231,7 +287,14 @@ export async function* decodeVideo(
     have += chunk.length;
     while (have >= frameBytes) {
       const all = Buffer.concat(pending);
-      const data = new Uint8Array(all.buffer, all.byteOffset, frameBytes).slice();
+      let data: Uint8Array = new Uint8Array(all.buffer, all.byteOffset, frameBytes).slice();
+      let steps: Float32Array | undefined;
+      if (toSrgb) ({ rgb: data, steps } = toSrgb(new Uint16Array(data.buffer), channels));
+      if (info.alpha) {
+        const flat = flatten(data, opts.background ?? [255, 255, 255]);
+        data = flat.rgb;
+        if (flat.transparent) status.transparent = true;
+      }
       const rest = all.subarray(frameBytes);
       pending = rest.length ? [rest] : [];
       have = rest.length;
@@ -250,7 +313,7 @@ export async function* decodeVideo(
       status.frames = ++index;
       status.lastT = relative;
       status.lastEnd = Number.isFinite(own) && own > 0 ? relative + own : null;
-      yield { data, t: relative, sourceTime: t };
+      yield { data, steps, t: relative, sourceTime: t };
     }
   }
   const code = await exit;

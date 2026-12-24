@@ -36,15 +36,34 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
     timeline: opts.timeline ?? true,
     sampled: src.sampled,
   });
+  // WCAG counts no flash whose darker side is over 0.8 of white. BT.1702 does for HDR, so a second count follows its rule.
+  const bright = src.hdr
+    ? new FlashAnalyzer({ ...a.opts, format: 'luminance', darkLimit: Infinity, timeline: false, media: undefined })
+    : null;
   let last = 0;
   for await (const f of src.frames) {
     a.push(f.data, f.t);
+    if (f.steps) bright?.push(f.steps, f.t);
     last = f.t;
     if (opts.onProgress && a.frames % 30 === 0) opts.onProgress(a.frames, f.t);
   }
   if (a.frames === 0) throw new Error(`no frames could be read from ${input}`);
   for (const r of coverageReasons(src, a.frames, last)) a.addReason(r);
   for (const r of src.reasons ?? []) a.addReason(r);
+  if (bright?.generalFails && !a.generalFails) {
+    const w = bright.finish().worstWindows[0];
+    a.addReason({
+      code: 'hdr-flash',
+      level: 'warn',
+      message:
+        `${w.peakFlashesPerSecond}${w.rateIsMinimum ? ' or more' : ''} flashes per second in bright HDR light over ` +
+        `${w.peakArea.toLocaleString('en-US')} CSS px. They are over the limit of ITU-R BT.1702 for HDR; WCAG 2.3.1 does not count flashes this bright.`,
+      start: w.start,
+      end: w.end,
+      peakFlashesPerSecond: w.peakFlashesPerSecond,
+      peakArea: w.peakArea,
+    });
+  }
   const r = a.finish();
   r.media.source = input;
   r.media.kind = src.kind;
@@ -159,7 +178,7 @@ export async function fix(
   try {
     for (let i = 0; i < maxTries; i++) {
       if (isGif) await fixGif(input, tmp, before, tau, opts);
-      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming);
+      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, opts.background);
       // screen the written file, at the same display size and rules as the input
       after = await screen(tmp, { ...opts, display: before.settings.display, loop: true });
       after.media.source = out;
@@ -191,7 +210,7 @@ export function sameFile(a: string, b: string): boolean {
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
-async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean): Promise<string | undefined> {
+async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean, background?: [number, number, number]): Promise<string | undefined> {
   const info = probe(input);
   // process at the source size, capped at 1920 px wide to keep memory reasonable
   const k = Math.min(1, 1920 / info.width);
@@ -217,7 +236,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   let finalDuration: number;
   try {
-    for await (const f of decodeVideo(input, w, h, { info, status })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
+    for await (const f of decodeVideo(input, w, h, { info, status, background })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
   } finally {
     const end = status.lastEnd ?? info.videoDuration;
     finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
@@ -292,6 +311,7 @@ const RULES: Record<string, { name: string; text: string }> = {
   'low-frame-rate': { name: 'LowFrameRate', text: 'Frame rate under 20 fps can hide flashes.' },
   'too-short': { name: 'TooShort', text: 'Less than one second of content was screened.' },
   'small-frame': { name: 'SmallFrame', text: 'The frame is smaller than the area limit at the size screened, so it cannot fail there, but it flashes fast.' },
+  'hdr-flash': { name: 'HdrFlash', text: 'More than three flashes in one second in bright HDR light (ITU-R BT.1702, not a WCAG rule).' },
   'incomplete': { name: 'Incomplete', text: 'Part of the content was not screened (decoding stopped early, or a length cap was reached).' },
   'sample-rate': { name: 'SampleRate', text: 'The content was sampled at a lower frame rate than it plays at, or its frame rate is unknown.' },
   'uncontrolled-content': { name: 'UncontrolledContent', text: 'Part of a page plays in real time outside the controlled clock, so it was not reliably screened.' },
