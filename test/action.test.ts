@@ -153,7 +153,7 @@ test('a bad display input stops the job with exit 2', () => {
   });
 
   assert.equal(r.code, 2);
-  assert.match(r.stdout, /display must be WIDTHxHEIGHT/);
+  assert.match(r.stdout, /(?<!--)display must be WIDTHxHEIGHT/);
 });
 
 test('a push of several commits screens all of them from a checkout with fetch-depth 2', async () => {

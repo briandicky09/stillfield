@@ -53,7 +53,7 @@ test('screen_media over MCP stdio with the SDK client', async () => {
     assert.equal(r7.isError, true);
     assert.match(
       (r7.content as { text: string }[])[0].text,
-      /display must be WIDTHxHEIGHT/,
+      /(?<!--)display must be WIDTHxHEIGHT/,
     );
     // page recordings are capped
     const r5 = await client.callTool({ name: 'screen_media', arguments: { path_or_url: 'https://example.invalid/', duration: 3600 } });
