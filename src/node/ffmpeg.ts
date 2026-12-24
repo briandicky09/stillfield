@@ -43,9 +43,14 @@ export function passthroughArgs(v = ffmpegVersion()): string[] {
 }
 
 export interface Probe {
+  /** Size the picture is shown at, in square pixels and after rotation. */
   width: number;
   height: number;
+  /** Shape of the stored pixels, width over height (1 when the file does not say). */
+  pixelAspect: number;
   fps: number;
+  /** Each frame holds two fields, taken one after the other. */
+  interlaced: boolean;
   duration: number;
   /** Length of the video stream itself when the file says (not the container, which can include longer audio). */
   videoDuration: number | null;
@@ -85,7 +90,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -97,6 +102,8 @@ export function probe(file: string): Probe {
   const rotation = Number(sideRot ?? v.tags?.rotate ?? 0) || 0;
   // ffmpeg rotates frames while decoding, so a quarter turn swaps the picture's width and height
   const quarter = Math.abs(Math.round(rotation / 90)) % 2 === 1;
+  const pixelAspect = ratio(String(v.sample_aspect_ratio ?? '').replace(':', '/')) || 1;
+  const shownWidth = Math.max(1, Math.round(v.width * pixelAspect));
   const audio = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'audio');
   const hasAudio = !!audio;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
@@ -124,10 +131,12 @@ export function probe(file: string): Probe {
             ? Number(j.format.duration)
             : null;
   return {
-    width: quarter ? v.height : v.width,
-    height: quarter ? v.width : v.height,
+    width: quarter ? v.height : shownWidth,
+    height: quarter ? shownWidth : v.height,
+    pixelAspect,
     rotation,
     fps,
+    interlaced: /^(?:tt|bb|tb|bt)$/.test(v.field_order ?? ''),
     duration: Number(v.duration || j.format?.duration || 0),
     videoDuration,
     frames,

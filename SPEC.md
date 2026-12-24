@@ -198,6 +198,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - Display gamma, brightness and viewing distance are unknown. Content is treated as sRGB on an sRGB display
   (WCAG Note 3: "authors should evaluate using sRGB colorspace"). HDR and wide gamut sources are converted to sRGB
   (section 6) and the report says so.
+- Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) is a picture
+  of steady stripes in the frames and is not seen. The report says when a video is interlaced.
 - When Stillfield samples (page capture, the web page seeking a video), rates under 20 fps can hide fast flashing
   between samples: `low-frame-rate` is then a warning. For decoded video, GIFs and PNG files the frames are the
   content, so a low frame rate is only noted (`info`).
@@ -219,6 +221,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
   exactly at a fragment boundary cannot be told from a complete shorter file.
   The picture is screened as a screen shows it:
+  - Pixels that are not square are stretched to their shape before the size on the screen is worked out.
   - PQ and HLG video, and video with BT.2020 or Display P3 primaries, is decoded to 16 bits and converted to sRGB:
     the BT.2100 transfer function (HLG on a 1,000 cd/m2 display), 203 cd/m2 as relative luminance 1.0, the sRGB
     primaries, then clipped. Read as if it were sRGB, the red (255, 0, 0) of an HDR video has a saturation ratio of

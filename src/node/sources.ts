@@ -131,6 +131,8 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     notes.push(`Wide gamut source (${info.primaries}); converted to sRGB, with colours outside it clipped.`);
   }
   if (info.rotation) notes.push(`The video carries a ${info.rotation} degree display rotation; it was screened as shown (${info.width} x ${info.height}).`);
+  if (info.pixelAspect !== 1) notes.push(`The video's pixels are not square; it was screened in the shape it is shown in (${info.width} x ${info.height}).`);
+  if (info.interlaced) notes.push('Interlaced video, screened frame by frame. A flash that changes with every field looks like steady stripes in the frames and is not seen.');
   notes.push('Decoded by ffmpeg and treated as sRGB.');
   const reasons: Reason[] = [];
   if (info.alpha && /^vp[89]$/.test(info.codec) && !vpxDecoder(info.codec)) {

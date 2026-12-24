@@ -169,6 +169,8 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 - Spatial patterns (BT.1702 guideline 2) are not checked. HDR and wide gamut video is converted to sRGB with 203 cd/m2
   as white; flashes in brighter light are checked with BT.1702's HDR rule and only warn. Viewing distance, display
   brightness and zoom are unknown.
+- Interlaced video is screened frame by frame. A flash that changes with every field (25 or 30 a second) looks like
+  steady stripes in the frames and is not seen.
 - Page mode controls JavaScript timers, `requestAnimationFrame`, CSS and Web Animations and `<video>`, also inside
   shadow roots. Animated images (animated SVG files too), SVG animation, iframes and closed shadow roots declared in
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files

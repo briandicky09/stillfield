@@ -1,5 +1,5 @@
-// The picture that is screened is the one a screen shows: HDR and wide gamut colours, and transparency.
-// Each clip has a plain twin that is known to fail.
+// The picture that is screened is the one a screen shows: HDR and wide gamut colours, transparency and
+// pixel shape. Each clip has a plain twin that is known to fail.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -134,4 +134,19 @@ test('a video that switches between black and transparent is screened over the b
     assert.ok(rep.media.notes.some((n: string) => /transparent pixels; they were screened over white/.test(n)), rep.media.notes.join());
     assert.equal(report(file, [...SMALL, '--background', '000000']).wcag231, 'pass', file);
   }
+});
+
+test('pixels that are not square count with the area they cover on the screen', () => {
+  // 1920 x 1080 with pixels 3:4 is a 4:3 picture: the box covers 160 x 171 px of 1024 x 768, not 160 x 128 of 1024 x 576
+  const wide = join(OUT, 'aspect.mp4');
+  ff(['-f', 'lavfi', '-i', `color=black:s=1920x1080:r=${FPS}:d=1.5,drawbox=w=300:h=240:c=white:t=fill:enable='${FLASH}',setsar=3/4`,
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', wide]);
+  const rep = report(wide, []);
+  assert.deepEqual(rep.settings.display, { width: 1024, height: 768 });
+  assert.equal(rep.wcag231, 'fail');
+  // turned by a quarter as well, the picture is 3:4
+  const turned = join(OUT, 'aspect-turned.mp4');
+  ff(['-i', wide, '-c', 'copy', '-bsf:v', 'h264_metadata=display_orientation=insert:rotate=90', turned]);
+  const info = probe(turned);
+  if (info.rotation) assert.deepEqual([info.width, info.height], [1080, 1440]);
 });
