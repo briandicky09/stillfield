@@ -265,6 +265,18 @@ function applyMoof(
       const stride = (hasDur ? 4 : 0) + (hasSize ? 4 : 0) + (hasFlags ? 4 : 0) + (hasCto ? 4 : 0);
       if (off + sampleCount * stride > trun.length) return false;
       if (hasCto) state.hasCto = true;
+      if (stride === 0) {
+        // Every sample has the default duration. The count comes from the file and nothing here limits it, so no loop.
+        if (sampleCount === 0) continue;
+        const lastPts = state.dts + (sampleCount - 1) * defaultDur;
+        if (lastPts >= state.maxPts) {
+          state.maxPts = lastPts;
+          state.maxPtsDur = defaultDur;
+        }
+        state.dts += sampleCount * defaultDur;
+        state.samples += sampleCount;
+        continue;
+      }
       for (let i = 0; i < sampleCount; i++) {
         let ep = off + i * stride;
         const dur = hasDur ? trun.readUInt32BE(ep) : defaultDur;

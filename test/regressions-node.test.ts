@@ -346,3 +346,22 @@ test('a coverage reason is never below warn, so complete false never comes with 
   assert.equal(r.complete, false);
   assert.notEqual(r.verdict, 'pass');
 });
+
+test('an MP4 fragment that claims four billion samples without a size for each is read at once', () => {
+  const u32 = (...values: number[]) => Buffer.concat(values.map((v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v); return b; }));
+  const box = (type: string, ...parts: Buffer[]) => {
+    const body = Buffer.concat(parts);
+    return Buffer.concat([u32(body.length + 8), Buffer.from(type, 'latin1'), body]);
+  };
+  const count = 0xffffffff;
+  const moov = box('moov',
+    box('trak',
+      box('tkhd', u32(0, 0, 0, 1, 0)),
+      box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0)), box('hdlr', u32(0, 0), Buffer.from('vide', 'latin1')), box('minf', box('stbl', box('stts', u32(0, 0)))))),
+    box('mvex', box('trex', u32(0, 1, 1, 100, 0, 0))));
+  const file = join(OUT, 'many-samples.mp4');
+  writeFileSync(file, Buffer.concat([moov, box('moof', box('traf', box('tfhd', u32(0, 1)), box('trun', u32(0, count))))]));
+  const start = performance.now();
+  assert.deepEqual(mp4LastSampleTiming(file, 1), { samples: count, lastDuration: 0.1 });
+  assert.ok(performance.now() - start < 1000);
+});
