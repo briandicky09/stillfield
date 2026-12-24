@@ -240,6 +240,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             v.addEventListener('seeked', () => res(), { once: true });
             v.currentTime = target;
           });
+          // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
+          // as for GIFs, not from the frame before.
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, fw, fh);
           ctx.drawImage(v, 0, 0, fw, fh);
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
