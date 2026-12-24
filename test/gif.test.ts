@@ -224,3 +224,74 @@ test('Chromium plays 0 and 1 hundredth delays at about 100 ms, and 2 hundredths 
     await b.close();
   }
 });
+
+/** A GIF whose frames are one colour index each. No writer makes these, so the bytes are put together here. */
+function rawGif(w: number, h: number, table: number[] | null, frames: { w: number; h: number; x?: number; y?: number; index: number; transparent?: number }[]): Uint8Array {
+  const u16 = (v: number) => [v & 255, v >> 8];
+  const out = [...Buffer.from('GIF89a'), ...u16(w), ...u16(h), table ? 0x80 : 0, 0, 0, ...(table ?? [])];
+  out.push(0x21, 0xff, 11, ...Buffer.from('NETSCAPE2.0'), 3, 1, 0, 0, 0);
+  for (const f of frames) {
+    out.push(0x21, 0xf9, 4, 4 | (f.transparent === undefined ? 0 : 1), 10, 0, f.transparent ?? 0, 0);
+    out.push(0x2c, ...u16(f.x ?? 0), ...u16(f.y ?? 0), ...u16(f.w), ...u16(f.h), 0, 2);
+    // A clear code in front of every second pixel keeps all codes 3 bits long.
+    const codes = Array.from({ length: f.w * f.h }, (_, i) => (i % 2 ? [f.index] : [4, f.index])).flat().concat(5);
+    const data: number[] = [];
+    let bits = 0;
+    let n = 0;
+    for (const code of codes) {
+      bits |= code << n;
+      for (n += 3; n >= 8; n -= 8, bits >>= 8) data.push(bits & 255);
+    }
+    if (n) data.push(bits);
+    for (let i = 0; i < data.length; i += 255) out.push(Math.min(255, data.length - i), ...data.slice(i, i + 255));
+    out.push(0);
+  }
+  return Uint8Array.from([...out, 0x3b]);
+}
+
+const WHITE_RED = [255, 255, 255, 255, 0, 0];
+
+// What Chromium shows for each of these was read from a canvas.
+test('a colour index that is not in the table is black, as in browsers, and never see through', () => {
+  for (const table of [WHITE_RED, null]) {
+    const gif = decodeGif(rawGif(8, 8, table, [{ w: 8, h: 8, index: 2 }]));
+    assert.deepEqual([...gif.frames[0].slice(0, 4)], [0, 0, 0, 255]);
+    assert.equal(gif.transparent, false);
+  }
+  const gif = decodeGif(rawGif(8, 8, WHITE_RED, [{ w: 8, h: 8, index: 3, transparent: 3 }]));
+  assert.deepEqual([...gif.frames[0].slice(0, 4)], [255, 255, 255, 255]);
+  assert.equal(gif.transparent, true);
+});
+
+test('a GIF is as large as its first frame needs, as in browsers', () => {
+  const size = (gif: Uint8Array) => {
+    const { width, height } = decodeGif(gif);
+    return [width, height];
+  };
+  assert.deepEqual(size(rawGif(2, 2, WHITE_RED, [{ w: 8, h: 6, index: 1 }])), [8, 6]);
+  assert.deepEqual(size(rawGif(4, 4, WHITE_RED, [{ x: 2, y: 3, w: 6, h: 6, index: 1 }])), [8, 9]);
+  assert.deepEqual(size(rawGif(4, 4, WHITE_RED, [{ w: 4, h: 4, index: 1 }, { w: 8, h: 8, index: 1 }])), [4, 4]);
+});
+
+test('a tiny GIF whose first frame states 65535 x 65535 is refused at once, as in browsers', () => {
+  const gif = rawGif(1, 1, WHITE_RED, [{ w: 1, h: 1, index: 0 }, { w: 1, h: 1, index: 1 }]);
+  const at = gif.indexOf(0x2c, 13 + 6 + 19); // the first image
+  gif.fill(255, at + 5, at + 9);
+  const start = performance.now();
+  assert.throws(() => decodeGif(gif), /65535 x 65535/);
+  // Many frames of a smaller size need as much memory.
+  const many = rawGif(1, 1, WHITE_RED, Array.from({ length: 300 }, () => ({ w: 1, h: 1, index: 0 })));
+  many.set([0, 4, 0, 4], at + 5);
+  assert.throws(() => decodeGif(many), /1024 x 1024 .* 300 frames/);
+  assert.ok(performance.now() - start < 1000);
+  const file = join(OUT, 'huge-first-frame.gif');
+  writeFileSync(file, gif);
+  assert.equal(runCli([file, '--no-color']).code, 2);
+});
+
+test('flashing between white and an index that is not in the table fails', () => {
+  const file = join(OUT, 'index-out-of-table.gif');
+  writeFileSync(file, rawGif(1, 1, WHITE_RED, [{ w: 32, h: 32, index: 2 }, { w: 32, h: 32, index: 0 }]));
+  const r = runCli([file, '--display', '1024x768', '--no-color']);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+});

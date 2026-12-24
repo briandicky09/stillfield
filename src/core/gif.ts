@@ -25,6 +25,12 @@ export interface GifFrames {
 }
 
 /**
+ * The pixels of all frames together (512 MB) that a picture may have which grows for its first frame. A few bytes can
+ * ask for any size. Browsers refuse the largest ones as well.
+ */
+const MAX_GROWN_PIXELS = 1 << 27;
+
+/**
  * Decodes every frame of a GIF. Transparent pixels are composited onto `background` (sRGB, default white, the
  * usual page colour). Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common browsers, so they
  * are raised to 0.1 s; pass `clampDelays: false` to keep the encoded values (0 becomes 0.1 s regardless).
@@ -37,9 +43,15 @@ export function decodeGif(
   const clamp = opts.clampDelays ?? true;
   const reader = new omggif.GifReader(bytes as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
   const blocks = readBlocks(bytes);
-  const width = reader.width;
-  const height = reader.height;
   const n = reader.numFrames();
+  // Browsers make the picture as large as its first frame needs, whatever size the file states.
+  const first = n > 0 ? reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
+  const width = Math.max(reader.width, first.x + first.width);
+  const height = Math.max(reader.height, first.y + first.height);
+  const grown = width * height > reader.width * reader.height;
+  if (grown && width * height * n > MAX_GROWN_PIXELS) {
+    throw new Error(`the first frame of this GIF needs ${width} x ${height} pixels, but the file states ${reader.width} x ${reader.height}. That is too much for ${n} frames`);
+  }
   const canvas = new Uint8Array(width * height * 4); // transparent black
   let saved: Uint8Array | null = null;
   const frames: Uint8Array[] = [];
@@ -99,6 +111,7 @@ const PASSES = [[0, 8], [4, 8], [2, 4], [1, 2]] as const;
 
 /**
  * Decodes one image (LZW) onto the RGBA canvas. Pixels outside the canvas and transparent ones are not drawn.
+ * An index that is not in the colour table is black, as in browsers.
  * Returns false when the data ends before the image is full.
  */
 function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: number, height: number): boolean {
@@ -111,12 +124,13 @@ function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: nu
   const put = (index: number): void => {
     const x = f.x + col;
     const y = f.y + row;
-    if (index !== f.transparent_index && x < width && y < height && palette !== null && index < f.palette_size!) {
+    if (index !== f.transparent_index && x < width && y < height) {
       const p = (y * width + x) * 4;
-      const c = palette + index * 3;
-      canvas[p] = b[c];
-      canvas[p + 1] = b[c + 1];
-      canvas[p + 2] = b[c + 2];
+      const known = palette !== null && index < f.palette_size!;
+      const c = known ? palette + index * 3 : 0;
+      canvas[p] = known ? b[c] : 0;
+      canvas[p + 1] = known ? b[c + 1] : 0;
+      canvas[p + 2] = known ? b[c + 2] : 0;
       canvas[p + 3] = 255;
     }
     done++;
