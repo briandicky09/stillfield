@@ -296,16 +296,15 @@ test('flashing between white and an index that is not in the table fails', () =>
   assert.equal(r.code, 1, r.stdout + r.stderr);
 });
 
-test('a plain text extension is skipped and consumes its graphic control block', () => {
+test('a plain text extension changes nothing, also behind a graphic control block', () => {
   const plain = rawGif(1, 1, WHITE_RED, [{ w: 1, h: 1, index: 1 }]);
   const at = 13 + WHITE_RED.length; // the first block after the colour table
   // control block: disposal 2, delay 0.5 s, index 1 transparent. Then a plain text block with the text "A".
   const control = [0x21, 0xf9, 4, 0x09, 50, 0, 1, 0];
   const text = [0x21, 0x01, 12, 0, 0, 0, 0, 1, 0, 1, 0, 8, 8, 0, 1, 1, 65, 0];
-  const bytes = new Uint8Array([...plain.subarray(0, at), ...control, ...text, ...plain.subarray(at)]);
-  const gif = decodeGif(bytes);
-  assert.equal(gif.frames.length, 1);
-  assert.deepEqual(gif.delays, decodeGif(plain).delays);
-  assert.deepEqual(gif.frames[0], decodeGif(plain).frames[0]);
-  assert.equal(gif.truncated, false);
+  const withBlocks = (...blocks: number[]) => decodeGif(new Uint8Array([...plain.subarray(0, at), ...blocks, ...plain.subarray(at)]));
+  assert.deepEqual(withBlocks(...text), decodeGif(plain));
+  // Chrome and Firefox skip the text and use the control block for the image that follows.
+  assert.deepEqual(withBlocks(...control, ...text), withBlocks(...control));
+  assert.notDeepEqual(withBlocks(...control).frames, decodeGif(plain).frames);
 });

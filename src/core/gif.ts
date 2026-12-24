@@ -286,8 +286,8 @@ function readBlocks(b: Uint8Array): GifBlocks {
         else if (loops && n >= 3 && (b[at] & 7) === 1) out.loopCount = b[at + 1] | (b[at + 2] << 8);
       });
       if (label === 0x01) {
+        // By the standard, a control block in front of it belongs to the text. Browsers use it for the next image.
         out.plainText.push([start, Math.min(p, b.length)]);
-        control = false; // a control block before plain text is used up by it
       }
       if (!closed) return out;
     } else if (id === 0x2c) {
