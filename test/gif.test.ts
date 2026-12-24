@@ -273,6 +273,22 @@ test('a GIF is as large as its first frame needs, as in browsers', () => {
   assert.deepEqual(size(rawGif(4, 4, WHITE_RED, [{ w: 4, h: 4, index: 1 }, { w: 8, h: 8, index: 1 }])), [4, 4]);
 });
 
+test('a tiny GIF whose first frame states 65535 x 65535 is refused at once, as in browsers', () => {
+  const gif = rawGif(1, 1, WHITE_RED, [{ w: 1, h: 1, index: 0 }, { w: 1, h: 1, index: 1 }]);
+  const at = gif.indexOf(0x2c, 13 + 6 + 19); // the first image
+  gif.fill(255, at + 5, at + 9);
+  const start = performance.now();
+  assert.throws(() => decodeGif(gif), /65535 x 65535/);
+  // Many frames of a smaller size need as much memory.
+  const many = rawGif(1, 1, WHITE_RED, Array.from({ length: 300 }, () => ({ w: 1, h: 1, index: 0 })));
+  many.set([0, 4, 0, 4], at + 5);
+  assert.throws(() => decodeGif(many), /1024 x 1024 .* 300 frames/);
+  assert.ok(performance.now() - start < 1000);
+  const file = join(OUT, 'huge-first-frame.gif');
+  writeFileSync(file, gif);
+  assert.equal(runCli([file, '--no-color']).code, 2);
+});
+
 test('flashing between white and an index that is not in the table fails', () => {
   const file = join(OUT, 'index-out-of-table.gif');
   writeFileSync(file, rawGif(1, 1, WHITE_RED, [{ w: 32, h: 32, index: 2 }, { w: 32, h: 32, index: 0 }]));

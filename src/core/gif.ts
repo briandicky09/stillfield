@@ -25,6 +25,12 @@ export interface GifFrames {
 }
 
 /**
+ * The pixels of all frames together (512 MB) that a picture may have which grows for its first frame. A few bytes can
+ * ask for any size. Browsers refuse the largest ones as well.
+ */
+const MAX_GROWN_PIXELS = 1 << 27;
+
+/**
  * Decodes every frame of a GIF. Transparent pixels are composited onto `background` (sRGB, default white, the
  * usual page colour). Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common browsers, so they
  * are raised to 0.1 s; pass `clampDelays: false` to keep the encoded values (0 becomes 0.1 s regardless).
@@ -42,6 +48,10 @@ export function decodeGif(
   const first = n > 0 ? reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
   const width = Math.max(reader.width, first.x + first.width);
   const height = Math.max(reader.height, first.y + first.height);
+  const grown = width * height > reader.width * reader.height;
+  if (grown && width * height * n > MAX_GROWN_PIXELS) {
+    throw new Error(`the first frame of this GIF needs ${width} x ${height} pixels, but the file states ${reader.width} x ${reader.height}. That is too much for ${n} frames`);
+  }
   const canvas = new Uint8Array(width * height * 4); // transparent black
   let saved: Uint8Array | null = null;
   const frames: Uint8Array[] = [];
