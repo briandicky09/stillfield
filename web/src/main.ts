@@ -86,6 +86,7 @@ function fail(message: string, cli?: string): void {
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
 const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(1)}${min ? '+' : ''}`;
+const changingPlace = (w: WorstWindow) => w.code === 'general-spatial-flash' || w.code === 'red-spatial-flash';
 
 // ------------------------------------------------------------------ settings
 
@@ -377,7 +378,7 @@ function render(r: Result): void {
   const tbody = ($('windows') as HTMLTableElement).tBodies[0];
   tbody.innerHTML = rep.worstWindows
     .map(
-      (w, i) => `<tr tabindex="0" data-i="${i}" aria-selected="false"><td>${fmt(w.start)}</td><td>${fmt(w.end)}</td><td><span class="lvl ${w.level}" title="${w.level}"></span><span class="kind">${w.kind === 'general' ? 'General' : 'Red'}</span><span class="sr-only">, ${w.level}</span></td><td class="num">${rate(w.peakFlashesPerSecond, w.rateIsMinimum)}</td><td class="num">${n0(w.peakArea)}</td><td class="num">${Math.round((100 * w.peakArea) / s.areaLimit)}%</td></tr>`,
+      (w, i) => `<tr tabindex="0" data-i="${i}" aria-selected="false"><td>${fmt(w.start)}</td><td>${fmt(w.end)}</td><td><span class="lvl ${w.level}" title="${w.level}"></span><span class="kind">${w.kind === 'general' ? 'General' : 'Red'}${changingPlace(w) ? ', changing place' : ''}</span><span class="sr-only">, ${w.level}</span></td><td class="num">${rate(w.peakFlashesPerSecond, w.rateIsMinimum)}</td><td class="num">${n0(w.peakArea)}</td><td class="num">${Math.round((100 * w.peakArea) / s.areaLimit)}%</td></tr>`,
     )
     .join('');
   ($('windows') as HTMLTableElement).hidden = rep.worstWindows.length === 0;
@@ -487,8 +488,13 @@ function select(i: number): void {
   const still = nearestStill(current.stills, peak, region, rep.settings.display, kind);
   drawStill($('still') as HTMLCanvasElement, still?.before ?? null, still, region, rep.settings.display);
   drawField($('fieldmap') as HTMLCanvasElement, snap, region, rep.settings);
+  const areaWords = w
+    ? changingPlace(w)
+      ? `${n0(w.peakArea)} CSS px net changing area, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit; WCAG does not say whether these count`
+      : `${n0(w.peakArea)} CSS px flashing more than 3 times a second, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit`
+    : '';
   $('field-caption').textContent = w
-    ? `${w.kind === 'general' ? 'General' : 'Red'} flashes at ${fmt(w.peakTime)}  ·  ${n0(w.peakArea)} CSS px flashing more than 3 times a second, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit  ·  field ${w.region.width} x ${w.region.height} CSS px around the fast flashing area`
+    ? `${w.kind === 'general' ? 'General' : 'Red'} flashes at ${fmt(w.peakTime)}  ·  ${areaWords}  ·  field ${w.region.width} x ${w.region.height} CSS px around the fast flashing area`
     : 'No stretch came near the thresholds, so there is no field to map. The still is from the moment with the most flashing.';
   setChartWidth($('rate-chart').clientWidth);
   $('rate-chart').innerHTML = rateChart(rep, selected);

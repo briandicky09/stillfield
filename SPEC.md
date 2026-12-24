@@ -19,6 +19,8 @@ checker listed below say the same about themselves.
 | Ofcom guidance note on flashing images | **not opened**: www.ofcom.org.uk answers robots.txt with HTTP 403, so no page was fetched | nothing is taken from it |
 | ISO 9241-391 | **not opened** (paid standard) | only what WCAG quotes from it |
 | Harding FPA | **not opened** (commercial tool) | nothing |
+| w3c/wcag discussion 5189, https://github.com/w3c/wcag/discussions/5189 | yes, 2026-12-24 | the spatial counting question, unanswered there |
+| Jordan, "Evaluating Conformance of Video Safety Tools for Photosensitive Epilepsy" (2025), https://pmc.ncbi.nlm.nih.gov/articles/PMC12249941/ | yes, 2026-12-24 | validation advice that the same pixels should be involved in the flashes |
 
 ## 2. The rule (WCAG 2.2, normative)
 
@@ -144,17 +146,24 @@ blinking detail does not trigger it.
    CSS px field rounded up to whole blocks (344 x 256 CSS px at 1:1, never smaller than the field, so the search
    is slightly conservative), placed at 4 CSS px steps; in `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
    "the flashes of a region at least as big as the limit".
-6. **Flashes that change place.** Four flashes in one second that each light another part of the same field are four
-   flashes of that field, though no cell makes more than one. So each window is also counted as a whole: it makes a
-   transition when the area in it that goes up in one frame, less the area that goes down (or the other way round), is
-   over the limit, and its last transition went the other way. Taking the difference leaves out things that only
-   move. The field rate is the higher of this count and that of step 5.
+6. **Flashes that change place, warning only.** WCAG does not say whether flashes in different places of one field
+   count together: w3c/wcag discussion 5189 asks that question and is unanswered, while Jordan (2025) says a proper
+   algorithm ensures that the same pixels are involved in the flashes. So this count never decides pass or fail and
+   never changes `wcag231`. Each window is also counted as a whole: it makes a transition when the area in it that
+   goes up in one frame, less the area that goes down (or the other way round), is over the limit, and its last
+   transition went the other way. When this whole-field count reaches 7 transitions in a second while the per cell
+   count of step 5 does not, the report adds a `general-spatial-flash` or `red-spatial-flash` warning with its rate,
+   area, times and field. Taking the difference leaves out things that only move. It also means adjacent counterphase
+   handovers, where equal areas rise and fall in the same frame, are not noticed.
 7. **Verdict.**
    - `fail`, general: field rate for luminance >= 7 transitions (more than 3 flashes) at any time.
    - `fail`, red: same for red transitions.
    - `warn`, at the limit: field rate exactly 6 (3 flashes in a second). WCAG allows it; capture timing can push it
      either way.
    - `warn`, near the area limit: more than 3 flashes a second over 80% to 100% of the area limit.
+   - `warn`, flashes that change place: the whole-field count of step 6 is over the limit while the per cell count
+     is not (`general-spatial-flash` or `red-spatial-flash`). WCAG does not say whether these count, so this never
+     changes `wcag231`.
    - `warn`, extended flashing: field rate >= 4 (two flashes or more a second) for 4 s or more within 5 s. This is
      IRIS's "extended failure" and BT.1702's five second note. WCAG has no such rule, so it never changes the
      WCAG result.
@@ -207,7 +216,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
   pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
   a graphic control block holds for one image; disposal 4 is read as 3). A frame whose picture data stops early
-  gives an `incomplete` warning, as a missing trailer does.
+  gives an `incomplete` warning when a report can be built; some cut files end as an input error with exit code 2
+  instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
   last frame to first frame wrap. Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
@@ -280,7 +290,7 @@ once).
 
 `Report` (see `src/core/types.ts`): `schema: "stillfield/report@1"`, `verdict`, `wcag231`, `complete`, `reasons[]` (code,
 level, message, start, end, peak), `general` and `red` summaries (max flashes per second, max area over the limit
-in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, peak flashes per second, peak area,
-window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
+in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
+second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `media` (source, fps, frames, duration, notes), `disclaimer`.

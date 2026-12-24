@@ -82,24 +82,51 @@ function inTurn(squares: [number, number, number, number][][], step: number, fps
   return a.finish();
 }
 
-test('flashes that change place inside one field are counted together', () => {
+test('flashes that change place inside one field warn, but do not decide the WCAG result', () => {
   // Two halves of one 10 degree field (20 x 32 pixels, 160 x 256 CSS px each) flash in turn, 4 flashes a second in the
   // field and 2 in each half; each half alone is 40,960 CSS px, over the limit of 21,824.
   const halves: [number, number, number, number][][] = [[[40, 32, 20, 32]], [[60, 32, 20, 32]]];
   const r = inTurn(halves, 6);
-  assert.equal(r.wcag231, 'fail');
-  assert.equal(r.general.maxFlashesPerSecond, 4);
-  assert.equal(r.worstWindows[0].peakArea, 40960);
-  const { region } = r.worstWindows[0];
-  assert.ok(region.x <= 320 && region.x + region.width >= 640, JSON.stringify(region));
+  assert.equal(r.wcag231, 'pass');
+  assert.equal(r.verdict, 'warn');
+  assert.equal(r.general.maxFlashesPerSecond, 2);
+  const w = r.reasons.find((x) => x.code === 'general-spatial-flash');
+  assert.ok(w && w.level === 'warn', r.reasons.map((x) => x.code).join(', '));
+  assert.equal(w.peakFlashesPerSecond, 4);
+  assert.equal(w.peakArea, 40960);
+  assert.match(w.message, /WCAG 2\.3\.1 does not say/);
+  assert.ok(w.start !== undefined && w.end !== undefined);
+  const win = r.worstWindows.find((x) => x.level === 'warn' && x.peakFlashesPerSecond === 4);
+  assert.ok(win, JSON.stringify(r.worstWindows));
+  assert.equal(win.code, 'general-spatial-flash');
+  assert.equal(win.peakArea, 40960);
+  assert.ok(win.region.x <= 320 && win.region.x + win.region.width >= 640, JSON.stringify(win.region));
   const red = inTurn(halves, 6, 24, [255, 0, 0]);
-  assert.equal(red.red.maxFlashesPerSecond, 4);
-  // 3 flashes a second in the field are allowed
-  assert.equal(inTurn(halves, 8).wcag231, 'pass');
+  assert.equal(red.wcag231, 'pass');
+  assert.ok(red.reasons.some((x) => x.code === 'red-spatial-flash' && x.peakFlashesPerSecond === 4));
+  assert.equal(red.red.maxFlashesPerSecond, 2);
+  // 3 flashes a second in the field are not over the limit
+  const three = inTurn(halves, 8);
+  assert.equal(three.wcag231, 'pass');
+  assert.ok(!three.reasons.some((x) => x.code === 'general-spatial-flash'));
   // each square under the limit (16 x 16 pixels, 16,384 CSS px): every single flash is small enough
-  assert.equal(inTurn([[[40, 32, 16, 16]], [[60, 32, 16, 16]]], 6).wcag231, 'pass');
+  assert.ok(!inTurn([[[40, 32, 16, 16]], [[60, 32, 16, 16]]], 6).reasons.some((x) => x.code === 'general-spatial-flash'));
   // corners of the screen: 2 flashes a second in any one field
-  assert.equal(inTurn([[[0, 0, 20, 32]], [[108, 64, 20, 32]]], 6).wcag231, 'pass');
+  assert.ok(!inTurn([[[0, 0, 20, 32]], [[108, 64, 20, 32]]], 6).reasons.some((x) => x.code === 'general-spatial-flash'));
+});
+
+test('an adjacent counterphase handover is not noticed by the signed whole field count', () => {
+  // The signed count keeps ordinary motion quiet, at the cost of cancelling these equal simultaneous opposite areas.
+  const a = new FlashAnalyzer({ width: 128, height: 96, format: 'rgb', displayWidth: 1024, displayHeight: 768, fps: 24 });
+  for (let i = 0; i < 36; i++) {
+    const data = new Uint8Array(128 * 96 * 3);
+    const x = Math.floor(i / 6) % 2 ? 60 : 40;
+    for (let y = 32; y < 64; y++) for (let xx = x; xx < x + 20; xx++) data.fill(255, (y * 128 + xx) * 3, (y * 128 + xx) * 3 + 3);
+    a.push(data);
+  }
+  const r = a.finish();
+  assert.equal(r.wcag231, 'pass');
+  assert.ok(!r.reasons.some((x) => x.code === 'general-spatial-flash'));
 });
 
 test('something bright that moves without flashing is not a flash of the field', () => {

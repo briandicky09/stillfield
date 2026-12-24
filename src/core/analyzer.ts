@@ -131,7 +131,7 @@ class Channel {
   }
 }
 
-/** Flashes of each window position as a whole, wherever in the window each of them happens (SPEC.md section 5, step 6). */
+/** Warning-only count of flashes of each window as a whole, wherever in it they happen (SPEC.md section 5, step 6). */
 class Windows {
   readonly history: Channel;
   /** Side of the last counted transition: 1 up, -1 down, 0 none yet. */
@@ -192,8 +192,18 @@ export class FlashAnalyzer {
   private tl: Timeline;
   private perSecond = new Map<number, { general: number; red: number }>();
   private finished: Report | null = null;
-  /** Summary of the most recent frame: field rates (transitions) and level 7 areas (CSS px^2). */
-  last = { t: 0, generalRate: 0, redRate: 0, generalArea: 0, redArea: 0 };
+  /** Summary of the most recent frame: deciding rates and level 7 areas, plus the warning-only whole-field count. */
+  last = {
+    t: 0,
+    generalRate: 0,
+    redRate: 0,
+    generalArea: 0,
+    redArea: 0,
+    generalSpatialRate: 0,
+    redSpatialRate: 0,
+    generalSpatialArea: 0,
+    redSpatialArea: 0,
+  };
 
   constructor(options: AnalyzerOptions) {
     const width = Math.floor(options.width);
@@ -493,8 +503,18 @@ export class FlashAnalyzer {
     if (doRed && red.maxLevel > red.peakCell) red.peakCell = red.maxLevel;
     const dt = f === 0 ? 1 / this.opts.fps : time - prevT;
     const g = this.evaluate(gen, this.generalWindows, time, dt);
-    const r = doRed ? this.evaluate(red, this.redWindows, time, dt) : { rate: 0, area7: 0 };
-    this.last = { t: time, generalRate: g.rate, redRate: r.rate, generalArea: g.area7, redArea: r.area7 };
+    const r = doRed ? this.evaluate(red, this.redWindows, time, dt) : { rate: 0, area7: 0, spatialRate: 0, spatialArea: 0 };
+    this.last = {
+      t: time,
+      generalRate: g.rate,
+      redRate: r.rate,
+      generalArea: g.area7,
+      redArea: r.area7,
+      generalSpatialRate: g.spatialRate,
+      redSpatialRate: r.spatialRate,
+      generalSpatialArea: g.spatialArea,
+      redSpatialArea: r.spatialArea,
+    };
     if (this.opts.timeline) {
       this.tl.t.push(round(time, 4));
       this.tl.generalFlashes.push(g.rate / 2);
@@ -550,9 +570,10 @@ export class FlashAnalyzer {
   }
 
   /**
-   * Counts the flashes of whole windows. A window makes a transition when more of its area goes up than down in one
-   * frame, or the other way round, by more than the limit, and the last one went the other way. Taking the difference
-   * keeps things that only move out of it: they brighten about as much as they darken.
+   * Counts the flashes of whole windows for the spatial warning. A window makes a transition when more of its area
+   * goes up than down in one frame, or the other way round, by more than the limit, and the last one went the other
+   * way. Taking the difference keeps things that only move out of it: they brighten about as much as they darken.
+   * Equal simultaneous opposite areas cancel, so adjacent counterphase handovers are not noticed.
    */
   private windowRate(ch: Channel, win: Windows, time: number): { rate: number; area: number; x: number; y: number } {
     const out = { rate: 0, area: 0, x: 0, y: 0 };
@@ -590,7 +611,7 @@ export class FlashAnalyzer {
     return out;
   }
 
-  private evaluate(ch: Channel, win: Windows, time: number, dt: number): { rate: number; area7: number } {
+  private evaluate(ch: Channel, win: Windows, time: number, dt: number): { rate: number; area7: number; spatialRate: number; spatialArea: number } {
     const limit = this.areaLimit;
     const nB = this.bW * this.bH;
     const cum = this.cum;
@@ -624,16 +645,15 @@ export class FlashAnalyzer {
       if (rate !== 0 && k <= FAIL_TRANSITIONS) break;
     }
     // When the rate is found above level 7 the loop still runs down to 7 for the area; below 7 area7 stays 0.
-    // Flashes that change place inside a window: no cell makes them all, the window does.
+    // Flashes that change place inside a window: WCAG does not say whether these count together, so this count is
+    // warning only. It never joins the per cell rate above, which decides the WCAG result as it always has.
     const whole = this.windowRate(ch, win, time);
-    if (whole.rate > rate) {
-      rate = whole.rate;
-      rateRect = this.blockRect(whole.x, whole.y);
-      if (rate >= FAIL_TRANSITIONS && whole.area > area7) {
-        area7 = whole.area;
-        rect7 = rateRect;
-      }
-    }
+    this.track(ch, `${ch.kind}-spatial-flash`, whole.rate >= FAIL_TRANSITIONS && rate < FAIL_TRANSITIONS, 'warn', time, {
+      rate: whole.rate,
+      area: whole.area,
+      rect: this.blockRect(whole.x, whole.y),
+      rateIsMinimum: whole.rate >= RING,
+    });
     const rateIsMinimum = rate >= RING;
     if (rate > ch.maxRate) {
       ch.maxRate = rate;
@@ -666,7 +686,7 @@ export class FlashAnalyzer {
     }
     while (q.length && q[0].t <= time - EXTENDED_WINDOW + EPS) ch.extendedSum -= q.shift()!.dt;
     this.track(ch, 'extended-flashing', ch.extendedSum >= EXTENDED_SECONDS - EPS, 'warn', time, peak);
-    return { rate, area7 };
+    return { rate, area7, spatialRate: whole.rate, spatialArea: whole.area };
   }
 
   private blockRect(bx: number, by: number): Rect {
@@ -745,6 +765,9 @@ export class FlashAnalyzer {
         case 'general-near-area':
         case 'red-near-area':
           return `More than 3 ${what} per second over ${area} CSS px, ${Math.round((100 * s.peakArea) / this.areaLimit)}% of the area limit.`;
+        case 'general-spatial-flash':
+        case 'red-spatial-flash':
+          return `${s.kind === 'red' ? 'Red flashes' : 'Flashes'} that change place: ${fl} a second in one field together over ${area} CSS px. WCAG 2.3.1 does not say if these count, so look at this part yourself.`;
         case 'extended-flashing':
           return `Two or more ${what} per second for 4 s or more within 5 s. Not a WCAG rule (IRIS and ITU-R BT.1702 treat sustained flashing as a risk).`;
         default:
@@ -778,6 +801,7 @@ export class FlashAnalyzer {
           windows.push({
             kind: s.kind,
             level: s.level,
+            code,
             start: round(start, 3),
             end: round(s.lastT, 3),
             peakFlashesPerSecond: s.peakRate / 2,

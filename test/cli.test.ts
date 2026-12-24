@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { OUT, clip, runCli, writeClip, writePngFolder } from './helpers.ts';
+import { OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -66,6 +66,24 @@ test('text output, quiet output and exit codes', async () => {
   const w = await writeClip('borderline-area-under', '.mp4');
   assert.equal(runCli([w, '-q']).code, 0);
   assert.equal(runCli([w, '-q', '--strict']).code, 1);
+});
+
+test('flashes that change place warn, --strict exits 1, and --fix does not retry for the warning', async () => {
+  const file = await writeSpatialClip('.mp4');
+  const plain = runCli([file, '--json']);
+  const rep = JSON.parse(plain.stdout);
+  assert.equal(rep.wcag231, 'pass');
+  assert.equal(rep.verdict, 'warn');
+  assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'general-spatial-flash'), rep.reasons.map((x: { code: string }) => x.code).join(', '));
+  assert.equal(plain.code, 0);
+  assert.equal(runCli([file, '-q', '--strict']).code, 1);
+  const out = join(OUT, 'spatial-change-place.reduced.mp4');
+  const fixed = runCli([file, '--fix', '--fix-out', out, '--json']);
+  assert.equal(fixed.code, 0, fixed.stderr);
+  const j = JSON.parse(fixed.stdout);
+  assert.equal(j.before.wcag231, 'pass');
+  assert.equal(j.after.wcag231, 'pass', j.after.reasons.map((x: { message: string }) => x.message).join(' | '));
+  assert.equal(j.tries.length, 1, JSON.stringify(j.tries));
 });
 
 test('SARIF 2.1.0 output', async () => {
