@@ -34,6 +34,27 @@ test('screen_media over MCP stdio with the SDK client', async () => {
     const r4 = await client.callTool({ name: 'screen_media', arguments: { path_or_url: pass, area: 'wcga' } });
     assert.equal(r4.isError, true);
     assert.match((r4.content as { text: string }[])[0].text, /area must be/);
+    // A numeric display value must be rejected instead of silently using auto.
+    const r6 = await client.callTool({
+      name: 'screen_media',
+      arguments: { path_or_url: pass, display: 1280 },
+    });
+    assert.equal(r6.isError, true);
+    assert.match(
+      (r6.content as { text: string }[])[0].text,
+      /display must be text/,
+    );
+
+    // An invalid display string must use the MCP input name in its error.
+    const r7 = await client.callTool({
+      name: 'screen_media',
+      arguments: { path_or_url: pass, display: '1280*720' },
+    });
+    assert.equal(r7.isError, true);
+    assert.match(
+      (r7.content as { text: string }[])[0].text,
+      /display must be WIDTHxHEIGHT/,
+    );
     // page recordings are capped
     const r5 = await client.callTool({ name: 'screen_media', arguments: { path_or_url: 'https://example.invalid/', duration: 3600 } });
     assert.equal(r5.isError, true);

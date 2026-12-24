@@ -51,14 +51,30 @@ export interface Source {
 
 export const REFERENCE = { width: 1024, height: 768 };
 
-export function parseDisplay(s: string | undefined): DisplaySpec {
+export function parseDisplay(
+  s: string | undefined,
+  option = '--display',
+): DisplaySpec {
   if (!s || s === 'auto') return 'auto';
   if (s === 'native' || s === 'fullscreen') return s;
+
   const m = /^(\d+)\s*[x,]\s*(\d+)$/i.exec(s.trim());
-  if (!m) throw new Error(`--display must be WIDTHxHEIGHT, native, fullscreen or auto (got "${s}")`);
+
+  if (!m) {
+    throw new Error(
+      `${option} must be WIDTHxHEIGHT, native, fullscreen or auto (got "${s}")`,
+    );
+  }
+
   const width = Number(m[1]);
   const height = Number(m[2]);
-  if (width < 1 || height < 1) throw new Error(`--display width and height must be at least 1 CSS px (got "${s}")`);
+
+  if (width < 1 || height < 1) {
+    throw new Error(
+      `${option} width and height must be at least 1 CSS px (got "${s}")`,
+    );
+  }
+
   return { width, height };
 }
 

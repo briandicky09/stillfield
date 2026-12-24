@@ -143,6 +143,19 @@ test('a bad area input stops the job with exit 2', () => {
   assert.match(r.stdout, /area must be/);
 });
 
+test('a bad display input stops the job with exit 2', () => {
+  const dir = join(OUT, 'action-bad-display');
+  mkdirSync(dir, { recursive: true });
+
+  const r = runAction(dir, {
+    INPUT_PATHS: 'none.mp4',
+    INPUT_DISPLAY: '1280*720',
+  });
+
+  assert.equal(r.code, 2);
+  assert.match(r.stdout, /display must be WIDTHxHEIGHT/);
+});
+
 test('a push of several commits screens all of them from a checkout with fetch-depth 2', async () => {
   const dir = join(OUT, 'action-push');
   rmSync(dir, { recursive: true, force: true });

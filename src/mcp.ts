@@ -56,6 +56,9 @@ async function callTool(params: Json): Promise<Json> {
     return { isError: true, content: [{ type: 'text', text: 'path_or_url is required' }] };
   }
   const bad = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
+  if (args.display !== undefined && typeof args.display !== 'string') {
+    return bad('display must be text');
+  }
   if (args.area !== undefined && !AREAS.includes(String(args.area))) return bad(`area must be one of ${AREAS.join(', ')}`);
   if (args.duration !== undefined && !(typeof args.duration === 'number' && args.duration > 0 && args.duration <= MAX_DURATION)) {
     return bad(`duration must be a number of seconds above 0 and at most ${MAX_DURATION}`);
@@ -64,7 +67,7 @@ async function callTool(params: Json): Promise<Json> {
   try {
     const report = await screen(target, {
       areaRule: (args.area as AreaRule | undefined) ?? 'wcag',
-      display: parseDisplay(typeof args.display === 'string' ? args.display : undefined),
+      display: parseDisplay(args.display as string | undefined, 'display'),
       duration: typeof args.duration === 'number' ? args.duration : undefined,
       fps: typeof args.fps === 'number' ? args.fps : undefined,
       timeline: false,
