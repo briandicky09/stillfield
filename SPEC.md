@@ -239,8 +239,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   such a page never reads as a plain pass.
 - **Web page (browser)**: never plays dropped media. It reads the frame rate from the container (MP4 and MOV
   sample durations; WebM and Matroska DefaultDuration) and by default seeks to the middle of every frame at that
-  rate, up to 60 fps. The fastest rate is the shortest frame duration held for 3 frames in a row, so a short burst
-  of fast frames counts. A video whose length reads as unknown (Infinity) is first seeked past its end to find it. When the rate cannot be read (fragmented MP4, WebM without a frame duration) or is higher
+  rate, up to 60 fps. The fastest rate is the shortest frame duration held for 3 frames in a row, or by 3 frames
+  within one second when they are much shorter than the typical frame, so a short burst of fast frames counts, and so
+  do short flashes between long frames. A video whose length reads as unknown (Infinity) is first seeked past its end to find it. When the rate cannot be read (fragmented MP4, WebM without a frame duration) or is higher
   than the sample rate, it adds a `sample-rate` warning. Video past 300 s is not screened, with an `incomplete`
   warning.
 

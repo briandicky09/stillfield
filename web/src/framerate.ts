@@ -5,7 +5,7 @@
 export interface FrameRate {
   /** Typical frame rate (from the median frame duration). */
   fps: number;
-  /** Fastest rate held for at least 3 frames in a row; above fps for variable frame rate. */
+  /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
   maxFps: number;
   container: 'mp4' | 'webm';
 }
@@ -84,6 +84,7 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     let fastest = Infinity;
     for (let i = 0; i + 3 <= seq.length; i++) fastest = Math.min(fastest, Math.max(seq[i], seq[i + 1], seq[i + 2]));
     if (!Number.isFinite(fastest)) fastest = Math.min(...seq);
+    const ordered = [...entries];
     entries.sort((a, b) => a.delta - b.delta);
     const at = (q: number): number => {
       const k = Math.floor(q * (frames - 1));
@@ -94,7 +95,19 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
       }
       return entries[entries.length - 1].delta;
     };
-    const fps = timescale / at(0.5);
+    const typical = at(0.5);
+    // Short flashes between long frames never make 3 short frames in a row. Three frames within one second that are
+    // much shorter than the typical one count too; smaller differences are rounding.
+    const short: { t: number; delta: number }[] = [];
+    let t = 0;
+    for (const e of ordered) {
+      if (e.delta < typical * 0.67) for (let i = 0; i < Math.min(e.count, 3); i++) short.push({ t: t + i * e.delta, delta: e.delta });
+      t += e.count * e.delta;
+    }
+    for (let i = 0; i + 3 <= short.length; i++) {
+      if (short[i + 2].t - short[i].t <= timescale) fastest = Math.min(fastest, Math.max(short[i].delta, short[i + 1].delta, short[i + 2].delta));
+    }
+    const fps = timescale / typical;
     return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
   }
   return null;
