@@ -45,6 +45,11 @@ export function decodeGif(
   let transparent = false;
   for (let i = 0; i < n; i++) {
     const info = reader.frameInfo(i);
+    if (!blocks.control[i]) {
+      // omggif repeats the previous image's control block here; it holds for one image only
+      info.delay = info.disposal = 0;
+      info.transparent_index = null;
+    }
     if (info.disposal === 3) saved = canvas.slice();
     reader.decodeAndBlitFrameRGBA(i, canvas as unknown as number[]);
     // flatten onto the background
@@ -113,11 +118,14 @@ interface GifBlocks {
   trailer: boolean;
   /** Loop count: null when no loop marker was found, 0 for ever, n for n extra loops. */
   loopCount: number | null;
+  /** Per image: whether a graphic control block (delay, transparency, disposal) belongs to it. */
+  control: boolean[];
 }
 
 /** Walks the GIF block structure (header, colour tables, extensions, images). */
 function readBlocks(b: Uint8Array): GifBlocks {
-  const out: GifBlocks = { trailer: false, loopCount: null };
+  const out: GifBlocks = { trailer: false, loopCount: null, control: [] };
+  let control = false;
   if (b.length < 13) return out;
   let p = 13;
   if (b[10] & 0x80) p += 3 * (1 << ((b[10] & 0x07) + 1));
@@ -138,6 +146,7 @@ function readBlocks(b: Uint8Array): GifBlocks {
     }
     if (id === 0x21) {
       const label = b[p++];
+      if (label === 0xf9) control = true;
       // Browsers read the loop count from both names, in any sub-block whose id is 1 (2 is a buffer size).
       let loops = false;
       const closed = subBlocks((at, n) => {
@@ -146,6 +155,8 @@ function readBlocks(b: Uint8Array): GifBlocks {
       });
       if (!closed) return out;
     } else if (id === 0x2c) {
+      out.control.push(control);
+      control = false;
       if (p + 9 > b.length) return out;
       const flags = b[p + 8];
       p += 9;

@@ -86,6 +86,22 @@ test('every loop marker browsers follow is followed', () => {
   assert.equal(decodeGif(makeGif(4, 4, [{ color: 0, delay: 5 }], null)).loopCount, null);
 });
 
+test('timing, transparency and disposal hold for one image only', () => {
+  // Only the first image has a graphic control block: 2 s, colour 0 transparent, cleared afterwards. Browsers give
+  // the images after it no delay (played at 0.1 s), no transparency and no disposal.
+  const all = makeGif(8, 8, Array.from({ length: 12 }, (_, i) => ({ color: 1 - (i % 2), delay: 200, disposal: 2 })));
+  const bytes: number[] = [];
+  for (let i = 0, seen = 0; i < all.length; i++) {
+    if (all[i] === 0x21 && all[i + 1] === 0xf9 && seen++) i += 7;
+    else bytes.push(all[i]);
+  }
+  bytes[bytes.indexOf(0xf9) + 2] |= 1; // transparent colour index 0
+  const gif = decodeGif(new Uint8Array(bytes));
+  assert.deepEqual(gif.delays, [2, ...new Array(11).fill(0.1)]);
+  assert.deepEqual([...gif.frames[1].slice(0, 3)], [0, 0, 0]);
+  assert.equal(screenGif(new Uint8Array(bytes)).wcag231, 'fail');
+});
+
 test('Chromium plays 0 and 1 hundredth delays at about 100 ms, and 2 hundredths unchanged', async () => {
   // Headless Chromium advances GIFs only when it renders, so the page is sampled with screenshots. A two colour
   // toggle cannot be measured that way on a slow host: when a screenshot round trip takes longer than the frame
