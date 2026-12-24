@@ -117,6 +117,7 @@ export interface FixResult {
   before: Report;
   after: Report;
   tries: { tau: number; wcag231: Report['wcag231']; verdict: Report['verdict'] }[];
+  timingWarning?: string;
 }
 
 export function defaultFixPath(input: string): string {
@@ -149,6 +150,7 @@ export async function fix(
   const tries: FixResult['tries'] = [];
   let tau = opts.tau ?? 1;
   let after = before;
+  let timingWarning: string | undefined;
   const maxTries = opts.maxTries ?? 3;
   // Write to a new file of this run's own next to the output (same extension, so ffmpeg picks the same muxer), and
   // move it into place only once it is written and screened. Cleanup only ever deletes that file, never `out`.
@@ -157,7 +159,7 @@ export async function fix(
   try {
     for (let i = 0; i < maxTries; i++) {
       if (isGif) await fixGif(input, tmp, before, tau, opts);
-      else await fixVideo(input, tmp, before, tau, variableTiming);
+      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming);
       // screen the written file, at the same display size and rules as the input
       after = await screen(tmp, { ...opts, display: before.settings.display, loop: true });
       after.media.source = out;
@@ -174,7 +176,7 @@ export async function fix(
     rmSync(tmp, { force: true });
     throw e;
   }
-  return { output: out, before, after, tries };
+  return { output: out, before, after, tries, ...(timingWarning && { timingWarning }) };
 }
 
 /**
@@ -189,7 +191,7 @@ export function sameFile(a: string, b: string): boolean {
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
-async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean): Promise<void> {
+async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean): Promise<string | undefined> {
   const info = probe(input);
   // process at the source size, capped at 1920 px wide to keep memory reasonable
   const k = Math.min(1, 1920 / info.width);
@@ -213,13 +215,23 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
       audioCodec: info.audioCodec,
     });
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
+  let finalDuration: number;
   try {
-    for await (const f of decodeVideo(input, w, h, { fps: info.fps, status })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
+    for await (const f of decodeVideo(input, w, h, { info, status })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
   } finally {
     const end = status.lastEnd ?? info.videoDuration;
-    await enc.close(end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps);
+    finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
+    await enc.close(finalDuration);
   }
   if (status.exitCode !== 0) throw new Error(`ffmpeg stopped while reading ${input}: ${status.errors.join('; ')}`);
+  if (variableTiming) {
+    const writtenDuration = probe(out).videoDuration;
+    const expectedDuration = status.lastT + finalDuration;
+    // The Matroska muxer rounds to milliseconds. Older ffmpeg encoders can drop much more.
+    if (writtenDuration !== null && writtenDuration + 0.001 < expectedDuration) {
+      return `ffmpeg shortened the video by ${(expectedDuration - writtenDuration).toFixed(3)} s. The final video frame may be held for less time. Try a newer ffmpeg build.`;
+    }
+  }
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {

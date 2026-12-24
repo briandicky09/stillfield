@@ -56,6 +56,8 @@ export interface Probe {
   /** The input container start time, used to align copied audio to decoded video timestamps. */
   startTime?: number;
   videoStartTime?: number;
+  /** The video track's native duration in the MOV family, before any fallback estimates. */
+  movDuration?: number;
   /** Codec of the first audio stream ('' when there is none). */
   audioCodec: string;
   /** Display rotation in degrees from the stream's display matrix (ffmpeg applies it when decoding). */
@@ -93,6 +95,8 @@ export function probe(file: string): Probe {
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
   const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
   const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
+  const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
+    ? Number(v.duration) : undefined;
   const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
   const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
@@ -121,6 +125,7 @@ export function probe(file: string): Probe {
     hasAudio,
     startTime: Number(j.format?.start_time) || 0,
     videoStartTime,
+    movDuration,
     audioCodec: audio?.codec_name || '',
   };
 }
@@ -163,11 +168,12 @@ export async function* decodeVideo(
   file: string,
   width: number,
   height: number,
-  opts: { maxSeconds?: number; fps?: number; status?: DecodeStatus } = {},
+  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus },
 ): AsyncGenerator<DecodedFrame> {
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
-  const fps = opts.fps && opts.fps > 0 ? opts.fps : 30;
+  const { info } = opts;
+  const fps = info.fps > 0 ? info.fps : 30;
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'info', '-i', file];
   if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
@@ -245,6 +251,17 @@ export async function* decodeVideo(
   status.exitCode = code;
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
+  // MOV edit lists can shorten the reported last packet by the video start offset. On this clock
+  // (relative to the first decoded frame), the native track length is already the expected end.
+  // Keep the normal coverage check for partial decodes and duration gaps with any other shape.
+  const offset = (info.videoStartTime ?? 0) - (info.startTime ?? 0);
+  const tolerance = 0.001;
+  if (code === 0 && status.errors.length === 0 && !opts.maxSeconds && index === info.frames &&
+      info.movDuration !== undefined && status.lastEnd !== null && offset > tolerance &&
+      firstPts !== null && Math.abs(firstPts - offset) <= tolerance &&
+      Math.abs(info.movDuration - status.lastEnd - offset) <= tolerance) {
+    status.lastEnd = info.movDuration;
+  }
 }
 
 const MP4_AUDIO = new Set(['aac', 'mp3', 'alac', 'ac3', 'eac3']);

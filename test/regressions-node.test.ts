@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
 import { parseDisplay } from '../src/node/sources.ts';
-import { passthroughArgs } from '../src/node/ffmpeg.ts';
+import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
 
@@ -112,6 +112,39 @@ test('--fix keeps the start offset between the video and a silent audio track', 
   assert.equal(run.code, 0, run.stderr);
   assert.ok(Math.abs(offset(output) - offset(input)) < 0.001, `output offset: ${offset(output)}`);
 });
+
+for (const delay of [0, 0.2, 1]) {
+  test(`--fix keeps a 2 s final video hold with an audio lead of ${delay} s`, () => {
+    const base = join(OUT, `hold-base-${delay}.mp4`);
+    const input = join(OUT, `hold-delay-${delay}.mp4`);
+    const output = join(OUT, `hold-delay-${delay}.reduced.mp4`);
+    ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6', '-vf', 'setpts=N+floor(N/2)*8',
+      ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', base);
+    ff('-itsoffset', String(delay), '-i', base, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=4',
+      '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac',
+      '-bsf:v', "setts=duration='if(eq(N\\,5)\\,DURATION*60\\,DURATION)'", input);
+
+    const run = runCli([input, '--fix', '--fix-out', output, '--json']);
+    assert.equal(run.code, 0, run.stderr);
+    const before = videoTimes(input);
+    const after = videoTimes(output);
+    assert.equal(before.frames.length, 6);
+    assert.equal(after.frames.length, 6);
+    for (let i = 0; i < before.frames.length; i++) {
+      assert.ok(Math.abs(after.frames[i] - before.frames[i]) < 0.0001, `frame ${i}`);
+    }
+    // For a delayed track, ffprobe can shorten the last packet it reports. Use the stream length.
+    const hold = after.duration - (after.frames[5] - after.frames[0]);
+    const warning = /final video frame may be held for less time/;
+    if ((ffmpegVersion()?.[0] ?? 7) < 7 && hold < 1.9999) {
+      assert.match(run.stderr, warning);
+    } else {
+      assert.ok(Math.abs(hold - 2) < 0.0001, `expected a 2 s hold, got ${hold} s`);
+      assert.doesNotMatch(run.stderr, warning);
+    }
+    assert.equal(JSON.parse(run.stdout).after.complete, true);
+  });
+}
 
 test('a fragmented MP4 cut mid fragment still gets the length check (its frame count covers one fragment only)', async () => {
   const calm = join(OUT, 'frag-calm.mp4');
