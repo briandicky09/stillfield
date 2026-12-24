@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
 import { parseDisplay } from '../src/node/sources.ts';
+import { passthroughArgs } from '../src/node/ffmpeg.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
 
@@ -38,6 +39,78 @@ test('a variable frame rate video that holds its last frame for 4 s is read in f
   const c = runCli([cut, '--json']);
   assert.equal(c.code, 2, c.stdout.slice(0, 300) + c.stderr);
   assert.equal(JSON.parse(c.stdout).complete, false);
+});
+
+function videoTimes(file: string): { frames: number[]; duration: number } {
+  const p = spawnSync('ffprobe', [
+    '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+    'frame=best_effort_timestamp_time:stream=duration:format=duration', '-of', 'json', file,
+  ], { encoding: 'utf8' });
+  assert.equal(p.status, 0, p.stderr);
+  const info = JSON.parse(p.stdout);
+  return {
+    frames: info.frames.map((frame: { best_effort_timestamp_time: string }) => Number(frame.best_effort_timestamp_time)),
+    duration: Number(info.streams[0].duration ?? info.format.duration),
+  };
+}
+
+const timingCases = [
+  { rate: 'variable', ext: 'mp4' },
+  { rate: 'constant', ext: 'mp4' },
+  { rate: 'variable', ext: 'mkv' },
+  { rate: 'coarse-clock variable', ext: 'mp4' },
+] as const;
+
+for (const { rate, ext } of timingCases) {
+  test(`--fix preserves ${rate} frame times and video duration in ${ext}`, () => {
+    const input = join(OUT, `fix-${rate}-rate-for-${ext}.mp4`);
+    const out = join(OUT, `fix-${rate}-rate.reduced.${ext}`);
+    const coarse = rate === 'coarse-clock variable';
+    const variable = rate === 'variable';
+    const filter = coarse ? ['-vf', 'setpts=N+gte(N\\,2)'] : variable ? ['-vf', 'setpts=N+floor(N/2)*8'] : [];
+    ff('-f', 'lavfi', '-i', `testsrc=s=64x64:r=${coarse ? 10 : 30}`, '-frames:v', '6', ...filter,
+      ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+      ...(variable ? ['-bsf:v', "setts=duration='if(eq(N\\,5)\\,4\\,DURATION)'"] : []),
+      ...(coarse ? ['-video_track_timescale', '10'] : []), input);
+    const before = videoTimes(input);
+    assert.equal(before.frames.length, 6);
+    const thirdFrame = coarse ? 0.3 : (variable ? 10 : 2) / 30;
+    assert.ok(Math.abs(before.frames[2] - thirdFrame) < 0.0001);
+    const run = runCli([input, '--fix', '--fix-out', out, '--json']);
+    assert.equal(run.code, 0, run.stderr);
+    const after = videoTimes(out);
+    assert.equal(after.frames.length, before.frames.length);
+    // FFmpeg's Matroska output muxer stores times on a millisecond grid.
+    const tolerance = ext === 'mkv' ? 0.00051 : 0.0001;
+    for (let i = 0; i < before.frames.length; i++) {
+      assert.ok(Math.abs(after.frames[i] - before.frames[i]) < tolerance,
+        `frame ${i}: expected ${before.frames[i]}, got ${after.frames[i]}`);
+    }
+    assert.ok(Math.abs(after.duration - before.duration) < (ext === 'mkv' ? 0.001 : 0.0001),
+      `duration: expected ${before.duration}, got ${after.duration}`);
+  });
+}
+
+test('--fix keeps the start offset between the video and a silent audio track', async () => {
+  const video = await writeClip('pass-slow-fade', '.mp4');
+  const input = join(OUT, 'fix-delayed-video.mp4');
+  const output = join(OUT, 'fix-delayed-video.reduced.mp4');
+  ff('-itsoffset', '0.2', '-i', video, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=3',
+    '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', input);
+  const offset = (file: string) => {
+    const p = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time', '-of', 'json', file],
+      { encoding: 'utf8' });
+    assert.equal(p.status, 0, p.stderr);
+    const streams: { codec_type: string; start_time: string }[] = JSON.parse(p.stdout).streams;
+    const video = streams.find((stream) => stream.codec_type === 'video');
+    const audio = streams.find((stream) => stream.codec_type === 'audio');
+    assert.ok(video && audio, 'expected both video and audio streams');
+    return Number(video.start_time) - Number(audio.start_time);
+  };
+  assert.ok(Math.abs(offset(input) - 0.2) < 0.001);
+  const run = runCli([input, '--fix', '--fix-out', output, '--json']);
+  assert.equal(run.code, 0, run.stderr);
+  assert.ok(Math.abs(offset(output) - offset(input)) < 0.001, `output offset: ${offset(output)}`);
 });
 
 test('a fragmented MP4 cut mid fragment still gets the length check (its frame count covers one fragment only)', async () => {
