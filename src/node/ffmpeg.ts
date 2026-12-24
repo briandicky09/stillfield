@@ -1,5 +1,6 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
+import { mp4LastSampleTiming } from './mp4-timing.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
 
 export class ToolMissingError extends Error {}
@@ -58,6 +59,8 @@ export interface Probe {
   videoStartTime?: number;
   /** The video track's native duration in the MOV family, before any fallback estimates. */
   movDuration?: number;
+  /** Container track ID of the selected video stream, when the format reports a numeric ID. */
+  videoTrackId?: number;
   /** Codec of the first audio stream ('' when there is none). */
   audioCodec: string;
   /** Display rotation in degrees from the stream's display matrix (ffmpeg applies it when decoding). */
@@ -74,7 +77,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries:stream_side_data_list:stream_tags=rotate,DURATION:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries:stream_side_data_list:stream_tags=rotate,DURATION:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -97,6 +100,8 @@ export function probe(file: string): Probe {
   const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
   const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
     ? Number(v.duration) : undefined;
+  const rawTrackId = v.id !== undefined ? Number(v.id) : NaN;
+  const videoTrackId = Number.isInteger(rawTrackId) && rawTrackId > 0 ? rawTrackId : undefined;
   const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
   // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
   const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
@@ -126,6 +131,7 @@ export function probe(file: string): Probe {
     startTime: Number(j.format?.start_time) || 0,
     videoStartTime,
     movDuration,
+    videoTrackId,
     audioCodec: audio?.codec_name || '',
   };
 }
@@ -237,7 +243,7 @@ export async function* decodeVideo(
       // Container clocks can round a genuinely constant cadence by one tick (notably 1 ms in Matroska).
       const tolerance = Math.max(1e-6, Math.min(timeBase, 0.001));
       const own = durations[index];
-      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts) > tolerance ||
+      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts) > 1e-6 ||
           (Number.isFinite(own) && own > 0 && Math.abs(own - 1 / fps) > tolerance)) {
         status.variableTiming = true;
       }
@@ -251,16 +257,19 @@ export async function* decodeVideo(
   status.exitCode = code;
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
-  // MOV edit lists can shorten the reported last packet by the video start offset. On this clock
-  // (relative to the first decoded frame), the native track length is already the expected end.
-  // Keep the normal coverage check for partial decodes and duration gaps with any other shape.
-  const offset = (info.videoStartTime ?? 0) - (info.startTime ?? 0);
-  const tolerance = 0.001;
-  if (code === 0 && status.errors.length === 0 && !opts.maxSeconds && index === info.frames &&
-      info.movDuration !== undefined && status.lastEnd !== null && offset > tolerance &&
-      firstPts !== null && Math.abs(firstPts - offset) <= tolerance &&
-      Math.abs(info.movDuration - status.lastEnd - offset) <= tolerance) {
-    status.lastEnd = info.movDuration;
+  // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
+  // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample
+  // in the container was read, use the last sample's declared duration from stts/trun instead.
+  if (code === 0 && status.errors.length === 0 && !opts.maxSeconds && index > 0 &&
+      info.movDuration !== undefined &&
+      (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
+    const timing = mp4LastSampleTiming(file, info.videoTrackId);
+    if (timing && timing.samples === index && timing.lastDuration > 0) {
+      const containerEnd = Math.min(status.lastT + timing.lastDuration, info.movDuration);
+      if (status.lastEnd === null || containerEnd > status.lastEnd) {
+        status.lastEnd = containerEnd;
+      }
+    }
   }
 }
 
@@ -317,6 +326,10 @@ function videoOutputArgs(
 function legacyTrackDuration(input: string, info: Probe): number | undefined {
   const version = ffmpegVersion();
   if (!version || version[0] >= 7) return;
+  if (info.movDuration !== undefined) {
+    const timing = mp4LastSampleTiming(input, info.videoTrackId);
+    if (timing && timing.lastDuration > 0) return Math.min(timing.lastDuration, info.movDuration);
+  }
   if (info.videoDuration === null) return 1 / info.fps;
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [

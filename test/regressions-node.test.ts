@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
+import { mp4LastSampleTiming } from '../src/node/mp4-timing.ts';
 import { decodeGif } from '../src/core/gif.ts';
 import { FlashAnalyzer } from '../src/core/analyzer.ts';
 
@@ -145,6 +146,103 @@ for (const delay of [0, 0.2, 1]) {
     assert.equal(JSON.parse(run.stdout).after.complete, true);
   });
 }
+
+const unusualStartCases = [
+  { name: 'video starting 0.001 s after audio', kind: 'delay-001', frames: 6, keepAbsStart: true },
+  { name: 'video starting 3.7 s after audio with a 2 s final hold', kind: 'delay-37', frames: 8, keepAbsStart: true },
+  { name: 'video whose first timestamp is 5 s', kind: 'start-5s', frames: 8, keepAbsStart: false },
+  { name: 'fragmented MP4 with empty_moov and uneven frame times', kind: 'frag-empty', frames: 8, keepAbsStart: true },
+  { name: 'multi-fragment MP4 with uneven frame times', kind: 'frag-multi', frames: 30, keepAbsStart: true },
+] as const;
+
+for (const tc of unusualStartCases) {
+  test(`screens as complete and --fix keeps frame times for ${tc.name}`, () => {
+    const input = join(OUT, `unusual-${tc.kind}.mp4`);
+    const output = join(OUT, `unusual-${tc.kind}.reduced.mp4`);
+    if (tc.kind === 'delay-001' || tc.kind === 'delay-37' || tc.kind === 'frag-empty') {
+      const base = join(OUT, `unusual-${tc.kind}-base.mp4`);
+      ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', String(tc.frames), '-vf', 'setpts=N+floor(N/2)*8',
+        ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', base);
+      const last = tc.frames - 1;
+      if (tc.kind === 'frag-empty') {
+        ff('-i', base, '-c:v', 'copy',
+          '-bsf:v', `setts=duration='if(eq(N\\,${last})\\,DURATION*60\\,DURATION)'`,
+          '-movflags', 'frag_keyframe+empty_moov', input);
+      } else {
+        const delay = tc.kind === 'delay-001' ? '0.001' : '3.7';
+        const audioDur = tc.kind === 'delay-001' ? '4' : '8';
+        ff('-itsoffset', delay, '-i', base, '-f', 'lavfi', '-i', `anullsrc=r=48000:cl=mono:d=${audioDur}`,
+          '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac',
+          ...(tc.kind === 'delay-001' ? ['-video_track_timescale', '1000'] : []),
+          '-bsf:v', `setts=duration='if(eq(N\\,${last})\\,DURATION*60\\,DURATION)'`, input);
+      }
+    } else if (tc.kind === 'start-5s') {
+      ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '8', '-vf', 'setpts=5/TB+N+floor(N/2)*8',
+        ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+        '-bsf:v', "setts=duration='if(eq(N\\,7)\\,DURATION*60\\,DURATION)'", input);
+    } else {
+      ff('-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '30', '-vf', 'setpts=N+floor(N/5)*15',
+        ...passthroughArgs(), '-c:v', 'libx264', '-g', '10', '-bf', '0', '-pix_fmt', 'yuv420p',
+        '-bsf:v', "setts=duration='if(eq(N\\,29)\\,DURATION*60\\,DURATION)'",
+        '-movflags', 'frag_keyframe', input);
+    }
+
+    const screenRun = runCli([input, '--json']);
+    assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
+    const screened = JSON.parse(screenRun.stdout);
+    assert.equal(screened.complete, true, codes(screened));
+
+    const run = runCli([input, '--fix', '--fix-out', output, '--json']);
+    assert.equal(run.code, 0, run.stdout.slice(0, 400) + run.stderr);
+    const fixRep = JSON.parse(run.stdout);
+    assert.equal(fixRep.before.complete, true);
+    assert.equal(fixRep.after.complete, true);
+
+    const before = videoTimes(input);
+    const after = videoTimes(output);
+    assert.equal(before.frames.length, tc.frames);
+    assert.equal(after.frames.length, before.frames.length);
+    for (let i = 0; i < before.frames.length; i++) {
+      const expected = tc.keepAbsStart ? before.frames[i] : before.frames[i] - before.frames[0];
+      const actual = tc.keepAbsStart ? after.frames[i] : after.frames[i] - after.frames[0];
+      assert.ok(Math.abs(actual - expected) < 0.001, `frame ${i}: expected ${expected}, got ${actual}`);
+    }
+    const hold = after.duration - (after.frames[after.frames.length - 1] - after.frames[0]);
+    const warning = /final video frame may be held for less time/;
+    if ((ffmpegVersion()?.[0] ?? 7) < 7 && hold < 1.999) {
+      assert.match(run.stderr, warning);
+    } else {
+      assert.ok(Math.abs(after.duration - before.duration) < 0.001, `duration: expected ${before.duration}, got ${after.duration}`);
+      assert.doesNotMatch(run.stderr, warning);
+    }
+  });
+}
+
+test('truncated delayed and fragmented MP4s at 50, 90 and 99 percent still end as incomplete', () => {
+  const longBase = join(OUT, 'trunc-unusual-base.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-t', '6', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', longBase);
+  const delayed = join(OUT, 'trunc-unusual-delayed.mp4');
+  ff('-itsoffset', '3.7', '-i', longBase, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=10',
+    '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-movflags', '+faststart', delayed);
+  const frag = join(OUT, 'trunc-unusual-frag.mp4');
+  ff('-f', 'lavfi', '-i', 'testsrc=s=160x120:r=30', '-frames:v', '90', '-vf', 'setpts=N+floor(N/10)*5',
+    ...passthroughArgs(), '-c:v', 'libx264', '-g', '30', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-bsf:v', "setts=duration='if(eq(N\\,89)\\,DURATION*60\\,DURATION)'",
+    '-movflags', 'frag_keyframe+empty_moov', frag);
+
+  for (const [label, src] of [['delayed', delayed], ['fragmented', frag]] as const) {
+    assert.equal(JSON.parse(runCli([src, '--display', '64x64', '--json']).stdout).complete, true, `${label} full file should be complete`);
+    const buf = readFileSync(src);
+    for (const pct of [50, 90, 99]) {
+      const cut = join(OUT, `trunc-unusual-${label}-${pct}.mp4`);
+      writeFileSync(cut, buf.subarray(0, Math.floor((buf.length * pct) / 100)));
+      assert.equal(mp4LastSampleTiming(cut), null, `${label} ${pct}% should fail MP4 box completeness`);
+      const r = runCli([cut, '--display', '64x64', '--json']);
+      assert.equal(r.code, 2, `${label} ${pct}%: ${r.stdout.slice(0, 300) + r.stderr}`);
+      assert.equal(JSON.parse(r.stdout).complete, false, `${label} ${pct}% must be incomplete`);
+    }
+  }
+});
 
 test('a fragmented MP4 cut mid fragment still gets the length check (its frame count covers one fragment only)', async () => {
   const calm = join(OUT, 'frag-calm.mp4');
