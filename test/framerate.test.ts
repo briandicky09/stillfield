@@ -5,7 +5,7 @@ import { openAsBlob } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT } from './helpers.ts';
-import { detectFrameRate } from '../web/src/framerate.ts';
+import { detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
   const f = join(OUT, name);
@@ -55,4 +55,27 @@ test('a short burst of fast frames in a variable frame rate MP4 sets the fastest
   assert.equal(r2.status, 0, r2.stderr);
   const gl = await detectFrameRate(await openAsBlob(g));
   assert.ok(gl && Math.abs(gl.maxFps - 30) < 0.01, String(gl?.maxFps));
+});
+
+/** The movie box of an MP4 with one video track, from its frame durations in milliseconds. */
+function movie(durations: number[]): Uint8Array {
+  const u32 = (...v: number[]) => {
+    const b = Buffer.alloc(v.length * 4);
+    v.forEach((x, i) => b.writeUInt32BE(x, i * 4));
+    return b;
+  };
+  const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
+  const stts = box('stts', u32(0, durations.length, ...durations.flatMap((d) => [1, d])));
+  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts))));
+}
+
+test('short frames between long ones set the fastest rate, so a strobe is not taken for a slow video', () => {
+  // white for 33 ms, black for 125 ms: over 6 flashes a second, which 8 samples a second mostly miss
+  const strobe = mp4Rate(movie(Array.from({ length: 41 }, (_, i) => (i % 2 ? 33 : 125))))!;
+  assert.ok(Math.abs(strobe.maxFps - 1000 / 33) < 0.01, String(strobe.maxFps));
+  // one or two short frames a second are not a rate, and neither is the rounding of 24 fps to milliseconds
+  const rare = mp4Rate(movie(Array.from({ length: 80 }, (_, i) => (i % 8 === 7 ? 33 : 125))))!;
+  assert.equal(rare.maxFps, 8);
+  const rounded = mp4Rate(movie(Array.from({ length: 48 }, (_, i) => (i % 3 ? 42 : 41))))!;
+  assert.equal(rounded.maxFps, rounded.fps);
 });

@@ -1,4 +1,5 @@
-// GIF decoding with frame disposal, on top of omggif (MIT). Works in Node and the browser.
+// GIF decoding with frame disposal. omggif (MIT) reads the blocks; the pictures are decoded here, so that damaged
+// data is noticed. Works in Node and the browser.
 import omggif from 'omggif';
 
 export interface GifFrames {
@@ -8,7 +9,7 @@ export interface GifFrames {
   frames: Uint8Array[];
   /** Display duration of each frame in seconds, after browser style clamping. */
   delays: number[];
-  /** omggif loop count: null means play once, 0 means loop forever, n means n extra loops. */
+  /** Loop count: null means play once, 0 means loop forever, n means n extra loops. */
   loopCount: number | null;
   /** True when at least one delay of 0 or 0.01 s was raised to 0.1 s. */
   delayClamped: boolean;
@@ -19,6 +20,8 @@ export interface GifFrames {
    * at a frame boundary, so frames may be missing. Bytes after the trailer are ignored, as GIF readers do.
    */
   truncated: boolean;
+  /** Frames whose picture data stops before the frame is full; the pixels that are missing were left as they were. */
+  damagedFrames: number;
 }
 
 /**
@@ -33,6 +36,7 @@ export function decodeGif(
   const bg = opts.background ?? [255, 255, 255];
   const clamp = opts.clampDelays ?? true;
   const reader = new omggif.GifReader(bytes as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
+  const blocks = readBlocks(bytes);
   const width = reader.width;
   const height = reader.height;
   const n = reader.numFrames();
@@ -42,10 +46,18 @@ export function decodeGif(
   const delays: number[] = [];
   let delayClamped = false;
   let transparent = false;
+  let damagedFrames = 0;
   for (let i = 0; i < n; i++) {
     const info = reader.frameInfo(i);
-    if (info.disposal === 3) saved = canvas.slice();
-    reader.decodeAndBlitFrameRGBA(i, canvas as unknown as number[]);
+    if (!blocks.control[i]) {
+      // omggif repeats the previous image's control block here; it holds for one image only
+      info.delay = info.disposal = 0;
+      info.transparent_index = null;
+    }
+    // 4 is not in the standard; browsers treat it as 3
+    const restore = info.disposal === 3 || info.disposal === 4;
+    if (restore) saved = canvas.slice();
+    if (!drawImage(bytes, info, canvas, width, height)) damagedFrames++;
     // flatten onto the background
     const out = new Uint8Array(width * height * 4);
     for (let p = 0; p < canvas.length; p += 4) {
@@ -70,19 +82,103 @@ export function decodeGif(
           canvas[p] = canvas[p + 1] = canvas[p + 2] = canvas[p + 3] = 0;
         }
       }
-    } else if (info.disposal === 3 && saved) {
+    } else if (restore && saved) {
       canvas.set(saved);
     }
   }
-  let loopCount: number | null = null;
-  try {
-    const lc = reader.loopCount();
-    loopCount = lc === undefined ? null : lc;
-  } catch {
-    loopCount = null;
+  return { width, height, frames, delays, loopCount: blocks.loopCount, delayClamped, transparent, truncated: !blocks.trailer, damagedFrames };
+}
+
+/** The warning for a GIF with damaged frames, in the command line and on the web page. */
+export function damagedGifMessage(gif: GifFrames): string {
+  return `The picture data of ${gif.damagedFrames} of ${gif.frames.length} frames stops early, so the file is damaged and those frames were only partly screened.`;
+}
+
+/** First row and row step of the four passes of an interlaced image. */
+const PASSES = [[0, 8], [4, 8], [2, 4], [1, 2]] as const;
+
+/**
+ * Decodes one image (LZW) onto the RGBA canvas. Pixels outside the canvas and transparent ones are not drawn.
+ * Returns false when the data ends before the image is full.
+ */
+function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: number, height: number): boolean {
+  const total = f.width * f.height;
+  const palette = f.palette_offset;
+  let col = 0;
+  let pass = 0;
+  let row = 0;
+  let done = 0;
+  const put = (index: number): void => {
+    const x = f.x + col;
+    const y = f.y + row;
+    if (index !== f.transparent_index && x < width && y < height && palette !== null && index < f.palette_size!) {
+      const p = (y * width + x) * 4;
+      const c = palette + index * 3;
+      canvas[p] = b[c];
+      canvas[p + 1] = b[c + 1];
+      canvas[p + 2] = b[c + 2];
+      canvas[p + 3] = 255;
+    }
+    done++;
+    if (++col < f.width) return;
+    col = 0;
+    row += f.interlaced ? PASSES[pass][1] : 1;
+    while (f.interlaced && row >= f.height && pass < 3) row = PASSES[++pass][0];
+  };
+
+  let p = f.data_offset;
+  const minBits = b[p++];
+  if (minBits > 11) return total === 0;
+  const clear = 1 << minBits;
+  const prefix = new Uint16Array(4096);
+  const suffix = new Uint8Array(4096);
+  const stack = new Uint8Array(4097);
+  let next = clear + 2;
+  let size = minBits + 1;
+  let prev = -1;
+  let first = 0;
+  let bits = 0;
+  let nBits = 0;
+  let left = b[p++]; // bytes left in the sub-block
+  while (done < total) {
+    while (nBits < size) {
+      if (left === 0) return false;
+      bits |= b[p++] << nBits;
+      nBits += 8;
+      if (--left === 0) left = b[p++];
+    }
+    const code = bits & ((1 << size) - 1);
+    bits >>>= size;
+    nBits -= size;
+    if (code === clear) {
+      next = clear + 2;
+      size = minBits + 1;
+      prev = -1;
+      continue;
+    }
+    // the end code, or a code that cannot occur here
+    if (code === clear + 1 || code > next || (prev < 0 && code > clear) || (code === next && next === 4096)) return false;
+    let top = 0;
+    let c = code;
+    if (code === next) {
+      stack[top++] = first;
+      c = prev;
+    }
+    while (c > clear) {
+      stack[top++] = suffix[c];
+      c = prefix[c];
+    }
+    first = c;
+    stack[top++] = c;
+    while (top > 0 && done < total) put(stack[--top]);
+    if (prev >= 0 && next < 4096) {
+      prefix[next] = prev;
+      suffix[next++] = first;
+      if (next === 1 << size && size < 12) size++;
+    }
+    prev = code;
   }
-  const truncated = !reachesTrailer(bytes);
-  return { width, height, frames, delays, loopCount, delayClamped, transparent, truncated };
+  return true;
 }
 
 /**
@@ -114,38 +210,60 @@ export function loopGifFrames(
   return out;
 }
 
-/**
- * Walks the GIF block structure (header, colour tables, extensions, images) and says whether it reaches the trailer
- * block. Anything after the trailer is not looked at.
- */
-export function reachesTrailer(b: Uint8Array): boolean {
-  if (b.length < 13) return false;
+/** What omggif does not tell, read from the block structure. */
+interface GifBlocks {
+  /** Whether the blocks reach the trailer. Anything after the trailer is not looked at. */
+  trailer: boolean;
+  /** Loop count: null when no loop marker was found, 0 for ever, n for n extra loops. */
+  loopCount: number | null;
+  /** Per image: whether a graphic control block (delay, transparency, disposal) belongs to it. */
+  control: boolean[];
+}
+
+/** Walks the GIF block structure (header, colour tables, extensions, images). */
+function readBlocks(b: Uint8Array): GifBlocks {
+  const out: GifBlocks = { trailer: false, loopCount: null, control: [] };
+  let control = false;
+  if (b.length < 13) return out;
   let p = 13;
   if (b[10] & 0x80) p += 3 * (1 << ((b[10] & 0x07) + 1));
-  const subBlocks = (): boolean => {
+  const subBlocks = (each?: (start: number, length: number) => void): boolean => {
     while (p < b.length) {
       const n = b[p++];
       if (n === 0) return true;
+      each?.(p, n);
       p += n;
     }
     return false;
   };
   while (p < b.length) {
     const id = b[p++];
-    if (id === 0x3b) return true;
+    if (id === 0x3b) {
+      out.trailer = true;
+      return out;
+    }
     if (id === 0x21) {
-      p++; // label
-      if (!subBlocks()) return false;
+      const label = b[p++];
+      if (label === 0xf9) control = true;
+      // Browsers read the loop count from both names, in any sub-block whose id is 1 (2 is a buffer size).
+      let loops = false;
+      const closed = subBlocks((at, n) => {
+        if (label === 0xff && n === 11) loops = /^(NETSCAPE2|ANIMEXTS1)\.0$/.test(String.fromCharCode(...b.subarray(at, at + n)));
+        else if (loops && n >= 3 && (b[at] & 7) === 1) out.loopCount = b[at + 1] | (b[at + 2] << 8);
+      });
+      if (!closed) return out;
     } else if (id === 0x2c) {
-      if (p + 9 > b.length) return false;
+      out.control.push(control);
+      control = false;
+      if (p + 9 > b.length) return out;
       const flags = b[p + 8];
       p += 9;
       if (flags & 0x80) p += 3 * (1 << ((flags & 0x07) + 1));
       p++; // LZW minimum code size
-      if (!subBlocks()) return false;
+      if (!subBlocks()) return out;
     } else {
-      return false;
+      return out;
     }
   }
-  return false;
+  return out;
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { writeClip } from './helpers.ts';
+import { writeClip, writeSpatialClip } from './helpers.ts';
 
 test('screen_media over MCP stdio with the SDK client', async () => {
   const fail = await writeClip('fail-full-4hz', '.mp4');
@@ -28,6 +28,13 @@ test('screen_media over MCP stdio with the SDK client', async () => {
     assert.match((r1.content as { text: string }[])[0].text, /FAIL/);
     const r2 = await client.callTool({ name: 'screen_media', arguments: { path_or_url: pass, area: 'frame' } });
     assert.equal((r2.structuredContent as { verdict: string }).verdict, 'pass');
+    const spatial = await writeSpatialClip('.mp4');
+    const rs = await client.callTool({ name: 'screen_media', arguments: { path_or_url: spatial } });
+    const ss = rs.structuredContent as { verdict: string; wcag231: string; reasons: { code: string; level: string }[] };
+    assert.equal(ss.wcag231, 'pass');
+    assert.equal(ss.verdict, 'warn');
+    assert.ok(ss.reasons.some((x) => x.code === 'general-spatial-flash' && x.level === 'warn'));
+    assert.match((rs.content as { text: string }[])[0].text, /WARN[\s\S]*WCAG 2\.3\.1 does not say/);
     const r3 = await client.callTool({ name: 'screen_media', arguments: { path_or_url: '/no/such/file.mp4' } });
     assert.equal(r3.isError, true);
     // a typo in the area rule is refused, not screened under a label it did not use

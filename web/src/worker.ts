@@ -84,13 +84,15 @@ class Job {
     for (const kind of ['general', 'red'] as const) {
       const rate = kind === 'general' ? last.generalRate : last.redRate;
       const area = kind === 'general' ? last.generalArea : last.redArea;
-      const interesting = rate >= 6 || area > 0.5 * this.limit;
+      const spatialRate = kind === 'general' ? last.generalSpatialRate : last.redSpatialRate;
+      const spatialArea = kind === 'general' ? last.generalSpatialArea : last.redSpatialArea;
+      const interesting = rate >= 6 || area > 0.5 * this.limit || spatialRate >= 7;
       let cur = this.open[kind];
       if (cur && t - cur.lastT > 0.5) {
         this.open[kind] = cur = null;
       }
       if (!interesting) continue;
-      const score = rate * 1e9 + area;
+      const score = Math.max(rate, spatialRate) * 1e9 + Math.max(area, spatialArea);
       if (cur && score <= cur.score) {
         cur.lastT = t;
         continue;

@@ -135,9 +135,12 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    move of more than 0.2 to or from a saturated red (R/(R+G+B) of 0.8 or more, linear). A flash is two transitions.
 3. A cell with 7 or more transitions in a one second window (more than 3 flashes) is flashing too fast. On every
    frame a summed area table finds the 341 x 256 CSS px window holding the most such area. Over 21,824 CSS px fails.
-4. Warnings, kept apart from the WCAG result: exactly 3 flashes a second, 80% to 100% of the area limit, and 2 or
+   This per place count decides the WCAG result.
+4. Warnings, kept apart from the WCAG result: exactly 3 flashes a second, 80% to 100% of the area limit, 2 or
    more flashes a second sustained for 4 s within 5 s (EA IRIS's "extended failure", ITU-R BT.1702's five second
-   note).
+   note), and flashes that change place inside one field. WCAG 2.3.1 does not say whether flashes in different
+   places count together, so that whole-field count only warns and never fails. Simultaneous rises and falls are
+   subtracted so ordinary motion stays quiet; adjacent counterphase handovers are not noticed.
 5. `--fix` applies an adaptive temporal filter (BT.1702 Annex 4): where a cell has flashed in the last second, output
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.

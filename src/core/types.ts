@@ -54,6 +54,8 @@ export interface Reason {
     | 'red-at-limit'
     | 'general-near-area'
     | 'red-near-area'
+    | 'general-spatial-flash'
+    | 'red-spatial-flash'
     | 'extended-flashing'
     | 'low-frame-rate'
     | 'too-short'
@@ -80,6 +82,8 @@ export interface Rect {
 export interface WorstWindow {
   kind: 'general' | 'red';
   level: 'fail' | 'warn';
+  /** Reason code behind the window (added after schema version 1 first shipped; older reports do not carry it). */
+  code?: Reason['code'];
   start: number;
   end: number;
   /** Highest flashes per second reached by an area over the limit. */

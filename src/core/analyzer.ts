@@ -91,7 +91,12 @@ class Channel {
   open: Map<string, Segment> = new Map();
   extendedQueue: { t: number; dt: number }[] = [];
   extendedSum = 0;
+  /** Per block, this frame's transitions up (or to red) less those down (or from red), in cells. */
+  readonly net: Int16Array;
+  /** Cells that made a transition in this frame. */
+  changed = 0;
   constructor(kind: 'general' | 'red', cells: number, blocks: number) {
+    this.net = new Int16Array(blocks);
     this.kind = kind;
     this.ring = new Int32Array(cells * RING);
     this.head = new Uint8Array(cells);
@@ -123,6 +128,22 @@ class Channel {
     this.head[cell] = h;
     this.count[cell] = c;
     return c;
+  }
+}
+
+/** Warning-only count of flashes of each window as a whole, wherever in it they happen (SPEC.md section 5, step 6). */
+class Windows {
+  readonly history: Channel;
+  /** Side of the last counted transition: 1 up, -1 down, 0 none yet. */
+  readonly side: Int8Array;
+  /** Area of that transition, CSS px^2. */
+  readonly area: Float32Array;
+  /** Windows may hold transitions of the last second until this time. */
+  until = -Infinity;
+  constructor(kind: 'general' | 'red', windows: number) {
+    this.history = new Channel(kind, windows, 0);
+    this.side = new Int8Array(windows);
+    this.area = new Float32Array(windows);
   }
 }
 
@@ -161,6 +182,8 @@ export class FlashAnalyzer {
   private readonly doRed: boolean;
   private general: Channel;
   private red: Channel;
+  private generalWindows: Windows;
+  private redWindows: Windows;
   private times: Float64Array = new Float64Array(1024);
   private frame = 0;
   private lastT = -Infinity;
@@ -169,8 +192,18 @@ export class FlashAnalyzer {
   private tl: Timeline;
   private perSecond = new Map<number, { general: number; red: number }>();
   private finished: Report | null = null;
-  /** Summary of the most recent frame: field rates (transitions) and level 7 areas (CSS px^2). */
-  last = { t: 0, generalRate: 0, redRate: 0, generalArea: 0, redArea: 0 };
+  /** Summary of the most recent frame: deciding rates and level 7 areas, plus the warning-only whole-field count. */
+  last = {
+    t: 0,
+    generalRate: 0,
+    redRate: 0,
+    generalArea: 0,
+    redArea: 0,
+    generalSpatialRate: 0,
+    redSpatialRate: 0,
+    generalSpatialArea: 0,
+    redSpatialArea: 0,
+  };
 
   constructor(options: AnalyzerOptions) {
     const width = Math.floor(options.width);
@@ -237,6 +270,9 @@ export class FlashAnalyzer {
     this.rFresh = new Uint8Array(rn);
     this.general = new Channel('general', n, nBlocks);
     this.red = new Channel('red', this.doRed ? n : 0, this.doRed ? nBlocks : 0);
+    const nWindows = (this.bW - this.winBW + 1) * (this.bH - this.winBH + 1);
+    this.generalWindows = new Windows('general', nWindows);
+    this.redWindows = new Windows('red', this.doRed ? nWindows : 0);
     this.tl = { t: [], generalFlashes: [], redFlashes: [], generalArea: [], redArea: [], meanLuminance: [] };
     if (!this.doRed) this.notes.push('Luminance only input: red flashes were not checked.');
   }
@@ -321,6 +357,7 @@ export class FlashAnalyzer {
     for (let i = 0; i < n; i++) {
       const v = L[i];
       lumSum += v;
+      const block = ((((i / gW) | 0) / BLOCK_CELLS) | 0) * bW + (((i % gW) / BLOCK_CELLS) | 0);
       // ---- general flash: zigzag with onset counting
       if (f === 0) {
         lA[i] = v; // lowest so far while direction unknown
@@ -366,11 +403,12 @@ export class FlashAnalyzer {
           if (span >= GENERAL_DELTA && darker < DARK_LIMIT) {
             lC[i] = 1;
             gen.push(i, f);
+            gen.net[block] += lD[i];
+            gen.changed++;
           }
         }
       }
       const gc = gen.expire(i, this.times, cutoff);
-      const block = ((((i / gW) | 0) / BLOCK_CELLS) | 0) * bW + (((i % gW) / BLOCK_CELLS) | 0);
       gen.hist[gc * nB + block]++;
       gen.levelTotal[gc]++;
       if (gc > gen.maxLevel) gen.maxLevel = gc;
@@ -405,6 +443,8 @@ export class FlashAnalyzer {
           const dv = w - this.rOthV[i];
           if (this.rHasOth[i] && this.rSide[i] !== 1 && du * du + dv * dv > T2) {
             red.push(i, f);
+            red.net[block]++;
+            red.changed++;
             this.rSide[i] = 1;
             this.rRedU[i] = u;
             this.rRedV[i] = w;
@@ -429,6 +469,8 @@ export class FlashAnalyzer {
           const d2 = du * du + dv * dv;
           if (this.rHasRed[i] && this.rSide[i] !== 2 && d2 > T2) {
             red.push(i, f);
+            red.net[block]--;
+            red.changed++;
             this.rSide[i] = 2;
             this.rOthU[i] = u;
             this.rOthV[i] = w;
@@ -460,9 +502,19 @@ export class FlashAnalyzer {
     if (gen.maxLevel > gen.peakCell) gen.peakCell = gen.maxLevel;
     if (doRed && red.maxLevel > red.peakCell) red.peakCell = red.maxLevel;
     const dt = f === 0 ? 1 / this.opts.fps : time - prevT;
-    const g = this.evaluate(gen, time, dt);
-    const r = doRed ? this.evaluate(red, time, dt) : { rate: 0, area7: 0 };
-    this.last = { t: time, generalRate: g.rate, redRate: r.rate, generalArea: g.area7, redArea: r.area7 };
+    const g = this.evaluate(gen, this.generalWindows, time, dt);
+    const r = doRed ? this.evaluate(red, this.redWindows, time, dt) : { rate: 0, area7: 0, spatialRate: 0, spatialArea: 0 };
+    this.last = {
+      t: time,
+      generalRate: g.rate,
+      redRate: r.rate,
+      generalArea: g.area7,
+      redArea: r.area7,
+      generalSpatialRate: g.spatialRate,
+      redSpatialRate: r.spatialRate,
+      generalSpatialArea: g.spatialArea,
+      redSpatialArea: r.spatialArea,
+    };
     if (this.opts.timeline) {
       this.tl.t.push(round(time, 4));
       this.tl.generalFlashes.push(g.rate / 2);
@@ -478,23 +530,35 @@ export class FlashAnalyzer {
     this.perSecond.set(sec, ps);
   }
 
-  /** Largest window area of cells with count >= level; fills `best` with its block position. */
-  private windowMax(ch: Channel, best: { x: number; y: number }): number {
-    const { bW, bH, winBW, winBH, sat, cum } = this;
+  /** Fills the summed area table from one value per block. */
+  private sumBlocks(values: ArrayLike<number>): void {
+    const { bW, bH, sat } = this;
     const W1 = bW + 1;
     for (let y = 0; y < bH; y++) {
       let row = 0;
       const o = (y + 1) * W1;
       const p = y * W1;
       for (let x = 0; x < bW; x++) {
-        row += cum[y * bW + x];
+        row += values[y * bW + x];
         sat[o + x + 1] = sat[p + x + 1] + row;
       }
     }
+  }
+
+  /** Sum of the block values in the window at block (x, y). */
+  private windowSum(x: number, y: number): number {
+    const { sat, winBW, winBH } = this;
+    const W1 = this.bW + 1;
+    return sat[(y + winBH) * W1 + x + winBW] - sat[y * W1 + x + winBW] - sat[(y + winBH) * W1 + x] + sat[y * W1 + x];
+  }
+
+  /** Largest window area of cells with count >= level; fills `best` with its block position. */
+  private windowMax(best: { x: number; y: number }): number {
+    this.sumBlocks(this.cum);
     let max = -1;
-    for (let y = 0; y + winBH <= bH; y++) {
-      for (let x = 0; x + winBW <= bW; x++) {
-        const s = sat[(y + winBH) * W1 + x + winBW] - sat[y * W1 + x + winBW] - sat[(y + winBH) * W1 + x] + sat[y * W1 + x];
+    for (let y = 0; y + this.winBH <= this.bH; y++) {
+      for (let x = 0; x + this.winBW <= this.bW; x++) {
+        const s = this.windowSum(x, y);
         if (s > max) {
           max = s;
           best.x = x;
@@ -502,11 +566,52 @@ export class FlashAnalyzer {
         }
       }
     }
-    void ch;
     return Math.max(0, max) * this.cellArea;
   }
 
-  private evaluate(ch: Channel, time: number, dt: number): { rate: number; area7: number } {
+  /**
+   * Counts the flashes of whole windows for the spatial warning. A window makes a transition when more of its area
+   * goes up than down in one frame, or the other way round, by more than the limit, and the last one went the other
+   * way. Taking the difference keeps things that only move out of it: they brighten about as much as they darken.
+   * Equal simultaneous opposite areas cancel, so adjacent counterphase handovers are not noticed.
+   */
+  private windowRate(ch: Channel, win: Windows, time: number): { rate: number; area: number; x: number; y: number } {
+    const out = { rate: 0, area: 0, x: 0, y: 0 };
+    const limit = this.areaLimit;
+    const f = this.frame - 1;
+    const crossing = ch.changed * this.cellArea > limit;
+    if (crossing) {
+      this.sumBlocks(ch.net);
+      win.until = time + 1;
+    }
+    if (ch.changed) ch.net.fill(0);
+    ch.changed = 0;
+    if (time >= win.until) return out;
+    const cutoff = time - 1 + EPS;
+    for (let y = 0, w = 0; y + this.winBH <= this.bH; y++) {
+      for (let x = 0; x + this.winBW <= this.bW; x++, w++) {
+        if (crossing) {
+          const net = this.windowSum(x, y) * this.cellArea;
+          const side = net > limit ? 1 : net < -limit ? -1 : 0;
+          if (side !== 0 && side !== win.side[w]) {
+            win.history.push(w, f);
+            win.side[w] = side;
+            win.area[w] = Math.abs(net);
+          }
+        }
+        const rate = win.history.expire(w, this.times, cutoff);
+        if (rate > out.rate || (rate === out.rate && rate > 0 && win.area[w] > out.area)) {
+          out.rate = rate;
+          out.area = win.area[w];
+          out.x = x;
+          out.y = y;
+        }
+      }
+    }
+    return out;
+  }
+
+  private evaluate(ch: Channel, win: Windows, time: number, dt: number): { rate: number; area7: number; spatialRate: number; spatialArea: number } {
     const limit = this.areaLimit;
     const nB = this.bW * this.bH;
     const cum = this.cum;
@@ -526,7 +631,7 @@ export class FlashAnalyzer {
       const needArea7 = k === FAIL_TRANSITIONS;
       const canExceed = total * this.cellArea > limit;
       if ((rate === 0 && canExceed) || needArea7) {
-        const area = total > 0 ? this.windowMax(ch, pos) : 0;
+        const area = total > 0 ? this.windowMax(pos) : 0;
         const rect = this.blockRect(pos.x, pos.y);
         if (k === FAIL_TRANSITIONS) {
           area7 = area;
@@ -540,6 +645,15 @@ export class FlashAnalyzer {
       if (rate !== 0 && k <= FAIL_TRANSITIONS) break;
     }
     // When the rate is found above level 7 the loop still runs down to 7 for the area; below 7 area7 stays 0.
+    // Flashes that change place inside a window: WCAG does not say whether these count together, so this count is
+    // warning only. It never joins the per cell rate above, which decides the WCAG result as it always has.
+    const whole = this.windowRate(ch, win, time);
+    this.track(ch, `${ch.kind}-spatial-flash`, whole.rate >= FAIL_TRANSITIONS && rate < FAIL_TRANSITIONS, 'warn', time, {
+      rate: whole.rate,
+      area: whole.area,
+      rect: this.blockRect(whole.x, whole.y),
+      rateIsMinimum: whole.rate >= RING,
+    });
     const rateIsMinimum = rate >= RING;
     if (rate > ch.maxRate) {
       ch.maxRate = rate;
@@ -572,7 +686,7 @@ export class FlashAnalyzer {
     }
     while (q.length && q[0].t <= time - EXTENDED_WINDOW + EPS) ch.extendedSum -= q.shift()!.dt;
     this.track(ch, 'extended-flashing', ch.extendedSum >= EXTENDED_SECONDS - EPS, 'warn', time, peak);
-    return { rate, area7 };
+    return { rate, area7, spatialRate: whole.rate, spatialArea: whole.area };
   }
 
   private blockRect(bx: number, by: number): Rect {
@@ -651,6 +765,9 @@ export class FlashAnalyzer {
         case 'general-near-area':
         case 'red-near-area':
           return `More than 3 ${what} per second over ${area} CSS px, ${Math.round((100 * s.peakArea) / this.areaLimit)}% of the area limit.`;
+        case 'general-spatial-flash':
+        case 'red-spatial-flash':
+          return `${s.kind === 'red' ? 'Red flashes' : 'Flashes'} that change place: ${fl} a second in one field together over ${area} CSS px. WCAG 2.3.1 does not say if these count, so look at this part yourself.`;
         case 'extended-flashing':
           return `Two or more ${what} per second for 4 s or more within 5 s. Not a WCAG rule (IRIS and ITU-R BT.1702 treat sustained flashing as a risk).`;
         default:
@@ -684,6 +801,7 @@ export class FlashAnalyzer {
           windows.push({
             kind: s.kind,
             level: s.level,
+            code,
             start: round(start, 3),
             end: round(s.lastT, 3),
             peakFlashesPerSecond: s.peakRate / 2,

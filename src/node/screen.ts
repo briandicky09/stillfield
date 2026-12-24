@@ -286,6 +286,8 @@ const RULES: Record<string, { name: string; text: string }> = {
   'red-at-limit': { name: 'RedFlashAtLimit', text: 'Exactly three red flashes in one second over the area limit.' },
   'general-near-area': { name: 'GeneralFlashNearArea', text: 'Fast general flashing over 80% to 100% of the area limit.' },
   'red-near-area': { name: 'RedFlashNearArea', text: 'Fast red flashing over 80% to 100% of the area limit.' },
+  'general-spatial-flash': { name: 'GeneralSpatialFlash', text: 'General flashes change place inside one field; WCAG does not say whether these count together.' },
+  'red-spatial-flash': { name: 'RedSpatialFlash', text: 'Red flashes change place inside one field; WCAG does not say whether these count together.' },
   'extended-flashing': { name: 'ExtendedFlashing', text: 'Two or more flashes a second sustained for 4 s within 5 s (not a WCAG rule).' },
   'low-frame-rate': { name: 'LowFrameRate', text: 'Frame rate under 20 fps can hide flashes.' },
   'too-short': { name: 'TooShort', text: 'Less than one second of content was screened.' },

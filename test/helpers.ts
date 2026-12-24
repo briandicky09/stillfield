@@ -45,6 +45,26 @@ export function writePngFolder(name: string): string {
   return dir;
 }
 
+/** The separated positional-flash case: 4 flashes a second in one field, 2 a second in each place. */
+export async function writeSpatialClip(ext: '.mp4' | '.gif'): Promise<string> {
+  const file = join(OUT, `spatial-change-place${ext}`);
+  if (existsSync(file)) return file;
+  const width = 128;
+  const height = 96;
+  const fps = 24;
+  const enc = encodeVideo(file, width, height, fps);
+  for (let i = 0; i < 36; i++) {
+    const data = new Uint8Array(width * height * 3);
+    if (i % 6 >= 3) {
+      const x = Math.floor(i / 6) % 2 ? 60 : 40;
+      for (let y = 32; y < 64; y++) for (let xx = x; xx < x + 20; xx++) data.fill(255, (y * width + xx) * 3, (y * width + xx) * 3 + 3);
+    }
+    await enc.write(data);
+  }
+  await enc.close();
+  return file;
+}
+
 export const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
 
 export function runCli(args: string[], env: Record<string, string> = {}, timeoutMs?: number): { code: number; stdout: string; stderr: string; timedOut: boolean } {

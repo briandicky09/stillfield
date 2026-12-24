@@ -1,5 +1,5 @@
 // The Stillfield page. Media is decoded here frame by frame (seeking, never playing) and screened in a worker.
-import { decodeGif, loopGifFrames, CLIPS } from '../../src/core/index.ts';
+import { damagedGifMessage, decodeGif, loopGifFrames, CLIPS } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
@@ -86,6 +86,7 @@ function fail(message: string, cli?: string): void {
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
 const rate = (v: number, min = false) => `${Number.isInteger(v) ? v : v.toFixed(1)}${min ? '+' : ''}`;
+const changingPlace = (w: WorstWindow) => w.code === 'general-spatial-flash' || w.code === 'red-spatial-flash';
 
 // ------------------------------------------------------------------ settings
 
@@ -269,6 +270,7 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   const reasons: Reason[] = gif.truncated
     ? [{ code: 'incomplete', level: 'warn', message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.` }]
     : [];
+  if (gif.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
   runJob(signal, async (w) => {
     post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps: 30, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
     for (let i = 0; i < seq.length; i++) {
@@ -376,7 +378,7 @@ function render(r: Result): void {
   const tbody = ($('windows') as HTMLTableElement).tBodies[0];
   tbody.innerHTML = rep.worstWindows
     .map(
-      (w, i) => `<tr tabindex="0" data-i="${i}" aria-selected="false"><td>${fmt(w.start)}</td><td>${fmt(w.end)}</td><td><span class="lvl ${w.level}" title="${w.level}"></span><span class="kind">${w.kind === 'general' ? 'General' : 'Red'}</span><span class="sr-only">, ${w.level}</span></td><td class="num">${rate(w.peakFlashesPerSecond, w.rateIsMinimum)}</td><td class="num">${n0(w.peakArea)}</td><td class="num">${Math.round((100 * w.peakArea) / s.areaLimit)}%</td></tr>`,
+      (w, i) => `<tr tabindex="0" data-i="${i}" aria-selected="false"><td>${fmt(w.start)}</td><td>${fmt(w.end)}</td><td><span class="lvl ${w.level}" title="${w.level}"></span><span class="kind">${w.kind === 'general' ? 'General' : 'Red'}${changingPlace(w) ? ', changing place' : ''}</span><span class="sr-only">, ${w.level}</span></td><td class="num">${rate(w.peakFlashesPerSecond, w.rateIsMinimum)}</td><td class="num">${n0(w.peakArea)}</td><td class="num">${Math.round((100 * w.peakArea) / s.areaLimit)}%</td></tr>`,
     )
     .join('');
   ($('windows') as HTMLTableElement).hidden = rep.worstWindows.length === 0;
@@ -486,8 +488,13 @@ function select(i: number): void {
   const still = nearestStill(current.stills, peak, region, rep.settings.display, kind);
   drawStill($('still') as HTMLCanvasElement, still?.before ?? null, still, region, rep.settings.display);
   drawField($('fieldmap') as HTMLCanvasElement, snap, region, rep.settings);
+  const areaWords = w
+    ? changingPlace(w)
+      ? `${n0(w.peakArea)} CSS px net changing area, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit; WCAG does not say whether these count`
+      : `${n0(w.peakArea)} CSS px flashing more than 3 times a second, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit`
+    : '';
   $('field-caption').textContent = w
-    ? `${w.kind === 'general' ? 'General' : 'Red'} flashes at ${fmt(w.peakTime)}  ·  ${n0(w.peakArea)} CSS px flashing more than 3 times a second, ${Math.round((100 * w.peakArea) / rep.settings.areaLimit)}% of the limit  ·  field ${w.region.width} x ${w.region.height} CSS px around the fast flashing area`
+    ? `${w.kind === 'general' ? 'General' : 'Red'} flashes at ${fmt(w.peakTime)}  ·  ${areaWords}  ·  field ${w.region.width} x ${w.region.height} CSS px around the fast flashing area`
     : 'No stretch came near the thresholds, so there is no field to map. The still is from the moment with the most flashing.';
   setChartWidth($('rate-chart').clientWidth);
   $('rate-chart').innerHTML = rateChart(rep, selected);

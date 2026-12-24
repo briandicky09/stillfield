@@ -19,6 +19,8 @@ checker listed below say the same about themselves.
 | Ofcom guidance note on flashing images | **not opened**: www.ofcom.org.uk answers robots.txt with HTTP 403, so no page was fetched | nothing is taken from it |
 | ISO 9241-391 | **not opened** (paid standard) | only what WCAG quotes from it |
 | Harding FPA | **not opened** (commercial tool) | nothing |
+| w3c/wcag discussion 5189, https://github.com/w3c/wcag/discussions/5189 | yes, 2026-12-24 | the spatial counting question, unanswered there |
+| Jordan, "Evaluating Conformance of Video Safety Tools for Photosensitive Epilepsy" (2025), https://pmc.ncbi.nlm.nih.gov/articles/PMC12249941/ | yes, 2026-12-24 | validation advice that the same pixels should be involved in the flashes |
 
 ## 2. The rule (WCAG 2.2, normative)
 
@@ -144,12 +146,24 @@ blinking detail does not trigger it.
    CSS px field rounded up to whole blocks (344 x 256 CSS px at 1:1, never smaller than the field, so the search
    is slightly conservative), placed at 4 CSS px steps; in `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
    "the flashes of a region at least as big as the limit".
-6. **Verdict.**
+6. **Flashes that change place, warning only.** WCAG does not say whether flashes in different places of one field
+   count together: w3c/wcag discussion 5189 asks that question and is unanswered, while Jordan (2025) says a proper
+   algorithm ensures that the same pixels are involved in the flashes. So this count never decides pass or fail and
+   never changes `wcag231`. Each window is also counted as a whole: it makes a transition when the area in it that
+   goes up in one frame, less the area that goes down (or the other way round), is over the limit, and its last
+   transition went the other way. When this whole-field count reaches 7 transitions in a second while the per cell
+   count of step 5 does not, the report adds a `general-spatial-flash` or `red-spatial-flash` warning with its rate,
+   area, times and field. Taking the difference leaves out things that only move. It also means adjacent counterphase
+   handovers, where equal areas rise and fall in the same frame, are not noticed.
+7. **Verdict.**
    - `fail`, general: field rate for luminance >= 7 transitions (more than 3 flashes) at any time.
    - `fail`, red: same for red transitions.
    - `warn`, at the limit: field rate exactly 6 (3 flashes in a second). WCAG allows it; capture timing can push it
      either way.
    - `warn`, near the area limit: more than 3 flashes a second over 80% to 100% of the area limit.
+   - `warn`, flashes that change place: the whole-field count of step 6 is over the limit while the per cell count
+     is not (`general-spatial-flash` or `red-spatial-flash`). WCAG does not say whether these count, so this never
+     changes `wcag231`.
    - `warn`, extended flashing: field rate >= 4 (two flashes or more a second) for 4 s or more within 5 s. This is
      IRIS's "extended failure" and BT.1702's five second note. WCAG has no such rule, so it never changes the
      WCAG result.
@@ -165,11 +179,13 @@ blinking detail does not trigger it.
    screened". The CLI exits 2 (could not run) when the file could not be read in full and no failure was found in
    the part read; the Action counts that file as an error.
 
-**Concurrency.** Cells only count toward the area while each one is itself over the rate in the same one second
-window. Two regions flashing in counter phase each count (each region flashes; together they are the "combined
+**Concurrency.** In step 5, cells only count toward the area while each one is itself over the rate in the same one
+second window. Two regions flashing in counter phase each count (each region flashes; together they are the "combined
 area"). Flash Check does the same; IRIS's whole frame mean cannot see counter phase flashing at all.
 
 **Known limits** (also in the README):
+- A flash that changes place and also builds up over several frames is not seen by step 6, which looks at the change
+  of one frame.
 - Fast motion of high contrast detail (fast scrolling text, a pan across a fence) changes each cell's luminance
   even though the scene is not "flashing" as a whole. Stillfield can count that as flashing. Harding style
   analysers that use region mean luminance count less of it.
@@ -197,7 +213,11 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. A
   fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
   exactly at a fragment boundary cannot be told from a complete shorter file.
-- **GIF**: decoded in JavaScript (omggif, MIT) with disposal handled by Stillfield, in Node and the browser.
+- **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
+  pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
+  a graphic control block holds for one image; disposal 4 is read as 3). A frame whose picture data stops early
+  gives an `incomplete` warning when a report can be built; some cut files end as an input error with exit code 2
+  instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
   last frame to first frame wrap. Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common
@@ -229,8 +249,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   such a page never reads as a plain pass.
 - **Web page (browser)**: never plays dropped media. It reads the frame rate from the container (MP4 and MOV
   sample durations; WebM and Matroska DefaultDuration) and by default seeks to the middle of every frame at that
-  rate, up to 60 fps. The fastest rate is the shortest frame duration held for 3 frames in a row, so a short burst
-  of fast frames counts. A video whose length reads as unknown (Infinity) is first seeked past its end to find it. When the rate cannot be read (fragmented MP4, WebM without a frame duration) or is higher
+  rate, up to 60 fps. The fastest rate is the shortest frame duration held for 3 frames in a row, or by 3 frames
+  within one second when they are much shorter than the typical frame, so a short burst of fast frames counts, and so
+  do short flashes between long frames. A video whose length reads as unknown (Infinity) is first seeked past its end to find it. When the rate cannot be read (fragmented MP4, WebM without a frame duration) or is higher
   than the sample rate, it adds a `sample-rate` warning. Video past 300 s is not screened, with an `incomplete`
   warning.
 
@@ -269,7 +290,7 @@ once).
 
 `Report` (see `src/core/types.ts`): `schema: "stillfield/report@1"`, `verdict`, `wcag231`, `complete`, `reasons[]` (code,
 level, message, start, end, peak), `general` and `red` summaries (max flashes per second, max area over the limit
-in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, peak flashes per second, peak area,
-window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
+in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
+second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `media` (source, fps, frames, duration, notes), `disclaimer`.

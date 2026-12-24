@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OUT, writeClip } from './helpers.ts';
+import { OUT, writeClip, writeSpatialClip } from './helpers.ts';
 
 const ACTION = join(import.meta.dirname, '..', 'src', 'action.ts');
 
@@ -91,6 +91,17 @@ test('fail-on warn fails the job on a warning', async () => {
   mkdirSync(dir, { recursive: true });
   assert.equal(runAction(dir, { INPUT_PATHS: warn }).code, 0);
   assert.equal(runAction(dir, { INPUT_PATHS: warn, INPUT_FAIL_ON: 'warn' }).code, 1);
+});
+
+test('fail-on warn catches flashes that change place as a warning', async () => {
+  const warn = await writeSpatialClip('.mp4');
+  const dir = join(OUT, 'action-spatial-warn');
+  mkdirSync(dir, { recursive: true });
+  const r = runAction(dir, { INPUT_PATHS: warn, INPUT_FAIL_ON: 'warn' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning file=.*title=stillfield general-spatial-flash::/);
+  const sarif = JSON.parse(readFileSync(join(dir, 'stillfield.sarif'), 'utf8'));
+  assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'general-spatial-flash' && x.level === 'warning'));
 });
 
 test('a bad fail-on input stops the job with exit 2', () => {
