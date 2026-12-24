@@ -225,6 +225,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
     0.66 and would not count as saturated.
   - Other video is treated as sRGB. When the file names no colour matrix, BT.709 is used from 720 lines up and BT.601
     below, as Chrome does.
+  - Transparent pixels are composited over `--background` (default white). The alpha layer of VP8 and VP9 needs an
+    ffmpeg with libvpx; without it the report has an `incomplete` warning.
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
   pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
   a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the colour table is

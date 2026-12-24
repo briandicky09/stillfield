@@ -1,6 +1,27 @@
-// What a screen shows for the pixels ffmpeg hands over: HDR and wide gamut colours as sRGB.
-// SPEC.md section 6.
+// What a screen shows for the pixels ffmpeg hands over: HDR and wide gamut colours as sRGB, transparent pixels over a
+// background. SPEC.md section 6.
 import { LINEAR_TO_SRGB_4096, srgbToLinear } from '../core/color.ts';
+
+/** Composites RGBA over a background colour; returns RGB and whether any pixel was not opaque. */
+export function flatten(rgba: Uint8Array, bg: [number, number, number]): { rgb: Uint8Array; transparent: boolean } {
+  const rgb = new Uint8Array((rgba.length / 4) * 3);
+  let transparent = false;
+  for (let p = 0, q = 0; p < rgba.length; p += 4, q += 3) {
+    const a = rgba[p + 3];
+    if (a === 255) {
+      rgb[q] = rgba[p];
+      rgb[q + 1] = rgba[p + 1];
+      rgb[q + 2] = rgba[p + 2];
+    } else {
+      transparent = true;
+      // straight alpha over the background, in sRGB values as browsers composite images
+      rgb[q] = Math.round((rgba[p] * a + bg[0] * (255 - a)) / 255);
+      rgb[q + 1] = Math.round((rgba[p + 1] * a + bg[1] * (255 - a)) / 255);
+      rgb[q + 2] = Math.round((rgba[p + 2] * a + bg[2] * (255 - a)) / 255);
+    }
+  }
+  return { rgb, transparent };
+}
 
 /** HDR reference white (ITU-R BT.2408): what SDR white is shown at, so it stands for relative luminance 1.0. */
 export const HDR_WHITE_NITS = 203;

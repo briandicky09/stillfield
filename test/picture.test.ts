@@ -1,14 +1,16 @@
-// The picture that is screened is the one a screen shows: HDR and wide gamut colours. Each clip has a plain twin that is known to fail.
+// The picture that is screened is the one a screen shows: HDR and wide gamut colours, and transparency.
+// Each clip has a plain twin that is known to fail.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT, runCli } from './helpers.ts';
-import { decodeVideo, probe } from '../src/node/ffmpeg.ts';
+import { decodeVideo, probe, vpxDecoder } from '../src/node/ffmpeg.ts';
 import { HDR_WHITE_NITS, srgbConverter } from '../src/node/pixels.ts';
 
 type Triple = [number, number, number];
 const FPS = 24;
+const FLASH = "lt(mod(n\\,6)\\,3)"; // 4 flashes a second at 24 frames a second
 
 const ff = (args: string[], input?: Buffer) => {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args], { input, maxBuffer: 64 << 20 });
@@ -16,8 +18,8 @@ const ff = (args: string[], input?: Buffer) => {
 };
 /** Screened at 320 x 240, over three times the area limit, to keep the tests quick. */
 const SMALL = ['--display', '320x240'];
-const report = (file: string) => {
-  const r = runCli([file, '--json', ...SMALL]);
+const report = (file: string, args = SMALL) => {
+  const r = runCli([file, '--json', ...args]);
   assert.ok(r.stdout, r.stderr);
   return JSON.parse(r.stdout);
 };
@@ -114,4 +116,22 @@ test('an HD video that names no colour matrix is read as BT.709', async () => {
   const untagged = await first('hd-untagged.mp4', ['-bsf:v', 'h264_metadata=matrix_coefficients=2']);
   assert.deepEqual(untagged, tagged);
   assert.ok(Math.abs(tagged![1] - 0x50) <= 4, String(tagged));
+});
+
+test('a video that switches between black and transparent is screened over the background', () => {
+  const layer = `color=black@0:s=320x240:r=${FPS}:d=2,format=rgba,drawbox=c=black@1:t=fill:replace=1:enable='${FLASH}'`;
+  const mov = join(OUT, 'alpha.mov');
+  ff(['-f', 'lavfi', '-i', layer, '-c:v', 'png', '-pix_fmt', 'rgba', mov]);
+  const files = [mov];
+  if (vpxDecoder('vp9')) {
+    const webm = join(OUT, 'alpha.webm');
+    ff(['-f', 'lavfi', '-i', layer, '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', webm]);
+    files.push(webm);
+  }
+  for (const file of files) {
+    const rep = report(file);
+    assert.equal(rep.wcag231, 'fail', file);
+    assert.ok(rep.media.notes.some((n: string) => /transparent pixels; they were screened over white/.test(n)), rep.media.notes.join());
+    assert.equal(report(file, [...SMALL, '--background', '000000']).wcag231, 'pass', file);
+  }
 });

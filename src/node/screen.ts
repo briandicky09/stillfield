@@ -178,7 +178,7 @@ export async function fix(
   try {
     for (let i = 0; i < maxTries; i++) {
       if (isGif) await fixGif(input, tmp, before, tau, opts);
-      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming);
+      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, opts.background);
       // screen the written file, at the same display size and rules as the input
       after = await screen(tmp, { ...opts, display: before.settings.display, loop: true });
       after.media.source = out;
@@ -210,7 +210,7 @@ export function sameFile(a: string, b: string): boolean {
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
-async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean): Promise<string | undefined> {
+async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean, background?: [number, number, number]): Promise<string | undefined> {
   const info = probe(input);
   // process at the source size, capped at 1920 px wide to keep memory reasonable
   const k = Math.min(1, 1920 / info.width);
@@ -236,7 +236,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   let finalDuration: number;
   try {
-    for await (const f of decodeVideo(input, w, h, { info, status })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
+    for await (const f of decodeVideo(input, w, h, { info, status, background })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
   } finally {
     const end = status.lastEnd ?? info.videoDuration;
     finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
