@@ -27,7 +27,7 @@ export {
   SRGB_TO_LINEAR,
   DEFAULT_RED_BLACK_FLOOR,
 } from './color.ts';
-export { decodeGif, loopGifFrames } from './gif.ts';
+export { damagedGifMessage, decodeGif, loopGifFrames } from './gif.ts';
 export type { GifFrames } from './gif.ts';
 export { ReducedFlashFilter } from './fix.ts';
 export type { FixOptions } from './fix.ts';

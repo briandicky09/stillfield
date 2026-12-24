@@ -1,8 +1,11 @@
 // GIF decoding (disposal, looping, delays) and the browser delay assumption checked in Chromium.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import omggif from 'omggif';
 import { decodeGif, loopGifFrames, FlashAnalyzer } from '../src/core/index.ts';
+import { OUT, runCli } from './helpers.ts';
 
 /** Writes a GIF of solid frames from a 4 colour palette. */
 export function makeGif(w: number, h: number, frames: { color: number; delay: number; disposal?: number; rect?: [number, number, number, number]; transparent?: boolean }[], loop: number | null = 0): Uint8Array {
@@ -100,6 +103,56 @@ test('timing, transparency and disposal hold for one image only', () => {
   assert.deepEqual(gif.delays, [2, ...new Array(11).fill(0.1)]);
   assert.deepEqual([...gif.frames[1].slice(0, 3)], [0, 0, 0]);
   assert.equal(screenGif(new Uint8Array(bytes)).wcag231, 'fail');
+});
+
+/** Cuts the picture data of image `n` (from 0) to its first `keep` bytes; the blocks around it stay whole. */
+function cutImage(b: Uint8Array, n: number, keep: number): Uint8Array {
+  const info = new omggif.GifReader(b as unknown as ConstructorParameters<typeof omggif.GifReader>[0]).frameInfo(n);
+  const data = info.data_offset;
+  return new Uint8Array(Buffer.concat([b.slice(0, data + 1), Buffer.from([keep]), b.slice(data + 2, data + 2 + keep), Buffer.from([0]), b.slice(data + info.data_length)]));
+}
+
+test('a frame whose picture data stops early is counted, and leaves the rest of the picture as it was', () => {
+  const whole = makeGif(32, 32, [{ color: 1, delay: 10 }, { color: 2, delay: 10 }]);
+  assert.equal(decodeGif(whole).damagedFrames, 0);
+  const lines: unknown[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a);
+  try {
+    const gif = decodeGif(cutImage(whole, 1, 4));
+    assert.equal(gif.damagedFrames, 1);
+    assert.equal(gif.truncated, false);
+    assert.deepEqual([...gif.frames[1].slice(0, 3)], [255, 0, 0]);
+    assert.deepEqual([...gif.frames[1].slice(-4, -1)], [255, 255, 255]);
+  } finally {
+    console.log = log;
+  }
+  assert.deepEqual(lines, [], 'nothing is printed: standard output carries the report');
+});
+
+test('a GIF with a damaged frame is not a pass: exit 2, valid JSON, not complete', () => {
+  const file = join(OUT, 'damaged-frame.gif');
+  writeFileSync(file, cutImage(makeGif(32, 32, [{ color: 1, delay: 10 }, { color: 1, delay: 10 }]), 1, 4));
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 2);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.complete, false);
+  assert.match(rep.reasons.find((x: { code: string }) => x.code === 'incomplete').message, /1 of 2 frames/);
+});
+
+test('the part of a frame outside the picture is not drawn', () => {
+  const bytes = makeGif(8, 8, [{ color: 1, delay: 10 }, { color: 0, delay: 10, rect: [4, 0, 4, 8] }]);
+  const second = new omggif.GifReader(bytes as unknown as ConstructorParameters<typeof omggif.GifReader>[0]).frameInfo(1);
+  bytes[second.data_offset - 9 - (second.has_local_palette ? 3 * second.palette_size! : 0)] = 6; // x from 4 to 6
+  const { frames } = decodeGif(bytes);
+  for (let i = 0; i < 64; i++) assert.equal(frames[1][i * 4], i % 8 >= 6 ? 0 : 255, `pixel ${i}`);
+});
+
+test('disposal 4 restores the picture before the frame, as browsers do', () => {
+  const bytes = makeGif(4, 4, [{ color: 1, delay: 10 }, { color: 0, delay: 10, disposal: 3 }, { color: 1, delay: 10, rect: [0, 0, 1, 1] }]);
+  const control = [...bytes.keys()].filter((i) => bytes[i] === 0x21 && bytes[i + 1] === 0xf9)[1];
+  bytes[control + 3] = 4 << 2;
+  assert.equal(decodeGif(bytes).frames[2][4], 255);
 });
 
 test('Chromium plays 0 and 1 hundredth delays at about 100 ms, and 2 hundredths unchanged', async () => {

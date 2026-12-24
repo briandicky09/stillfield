@@ -197,7 +197,10 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. A
   fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
   exactly at a fragment boundary cannot be told from a complete shorter file.
-- **GIF**: decoded in JavaScript (omggif, MIT) with disposal handled by Stillfield, in Node and the browser.
+- **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
+  pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
+  a graphic control block holds for one image; disposal 4 is read as 3). A frame whose picture data stops early
+  gives an `incomplete` warning, as a missing trailer does.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
   last frame to first frame wrap. Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common

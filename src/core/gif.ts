@@ -1,4 +1,5 @@
-// GIF decoding with frame disposal, on top of omggif (MIT). Works in Node and the browser.
+// GIF decoding with frame disposal. omggif (MIT) reads the blocks; the pictures are decoded here, so that damaged
+// data is noticed. Works in Node and the browser.
 import omggif from 'omggif';
 
 export interface GifFrames {
@@ -19,6 +20,8 @@ export interface GifFrames {
    * at a frame boundary, so frames may be missing. Bytes after the trailer are ignored, as GIF readers do.
    */
   truncated: boolean;
+  /** Frames whose picture data stops before the frame is full; the pixels that are missing were left as they were. */
+  damagedFrames: number;
 }
 
 /**
@@ -43,6 +46,7 @@ export function decodeGif(
   const delays: number[] = [];
   let delayClamped = false;
   let transparent = false;
+  let damagedFrames = 0;
   for (let i = 0; i < n; i++) {
     const info = reader.frameInfo(i);
     if (!blocks.control[i]) {
@@ -50,8 +54,10 @@ export function decodeGif(
       info.delay = info.disposal = 0;
       info.transparent_index = null;
     }
-    if (info.disposal === 3) saved = canvas.slice();
-    reader.decodeAndBlitFrameRGBA(i, canvas as unknown as number[]);
+    // 4 is not in the standard; browsers treat it as 3
+    const restore = info.disposal === 3 || info.disposal === 4;
+    if (restore) saved = canvas.slice();
+    if (!drawImage(bytes, info, canvas, width, height)) damagedFrames++;
     // flatten onto the background
     const out = new Uint8Array(width * height * 4);
     for (let p = 0; p < canvas.length; p += 4) {
@@ -76,11 +82,103 @@ export function decodeGif(
           canvas[p] = canvas[p + 1] = canvas[p + 2] = canvas[p + 3] = 0;
         }
       }
-    } else if (info.disposal === 3 && saved) {
+    } else if (restore && saved) {
       canvas.set(saved);
     }
   }
-  return { width, height, frames, delays, loopCount: blocks.loopCount, delayClamped, transparent, truncated: !blocks.trailer };
+  return { width, height, frames, delays, loopCount: blocks.loopCount, delayClamped, transparent, truncated: !blocks.trailer, damagedFrames };
+}
+
+/** The warning for a GIF with damaged frames, in the command line and on the web page. */
+export function damagedGifMessage(gif: GifFrames): string {
+  return `The picture data of ${gif.damagedFrames} of ${gif.frames.length} frames stops early, so the file is damaged and those frames were only partly screened.`;
+}
+
+/** First row and row step of the four passes of an interlaced image. */
+const PASSES = [[0, 8], [4, 8], [2, 4], [1, 2]] as const;
+
+/**
+ * Decodes one image (LZW) onto the RGBA canvas. Pixels outside the canvas and transparent ones are not drawn.
+ * Returns false when the data ends before the image is full.
+ */
+function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: number, height: number): boolean {
+  const total = f.width * f.height;
+  const palette = f.palette_offset;
+  let col = 0;
+  let pass = 0;
+  let row = 0;
+  let done = 0;
+  const put = (index: number): void => {
+    const x = f.x + col;
+    const y = f.y + row;
+    if (index !== f.transparent_index && x < width && y < height && palette !== null && index < f.palette_size!) {
+      const p = (y * width + x) * 4;
+      const c = palette + index * 3;
+      canvas[p] = b[c];
+      canvas[p + 1] = b[c + 1];
+      canvas[p + 2] = b[c + 2];
+      canvas[p + 3] = 255;
+    }
+    done++;
+    if (++col < f.width) return;
+    col = 0;
+    row += f.interlaced ? PASSES[pass][1] : 1;
+    while (f.interlaced && row >= f.height && pass < 3) row = PASSES[++pass][0];
+  };
+
+  let p = f.data_offset;
+  const minBits = b[p++];
+  if (minBits > 11) return total === 0;
+  const clear = 1 << minBits;
+  const prefix = new Uint16Array(4096);
+  const suffix = new Uint8Array(4096);
+  const stack = new Uint8Array(4097);
+  let next = clear + 2;
+  let size = minBits + 1;
+  let prev = -1;
+  let first = 0;
+  let bits = 0;
+  let nBits = 0;
+  let left = b[p++]; // bytes left in the sub-block
+  while (done < total) {
+    while (nBits < size) {
+      if (left === 0) return false;
+      bits |= b[p++] << nBits;
+      nBits += 8;
+      if (--left === 0) left = b[p++];
+    }
+    const code = bits & ((1 << size) - 1);
+    bits >>>= size;
+    nBits -= size;
+    if (code === clear) {
+      next = clear + 2;
+      size = minBits + 1;
+      prev = -1;
+      continue;
+    }
+    // the end code, or a code that cannot occur here
+    if (code === clear + 1 || code > next || (prev < 0 && code > clear) || (code === next && next === 4096)) return false;
+    let top = 0;
+    let c = code;
+    if (code === next) {
+      stack[top++] = first;
+      c = prev;
+    }
+    while (c > clear) {
+      stack[top++] = suffix[c];
+      c = prefix[c];
+    }
+    first = c;
+    stack[top++] = c;
+    while (top > 0 && done < total) put(stack[--top]);
+    if (prev >= 0 && next < 4096) {
+      prefix[next] = prev;
+      suffix[next++] = first;
+      if (next === 1 << size && size < 12) size++;
+    }
+    prev = code;
+  }
+  return true;
 }
 
 /**

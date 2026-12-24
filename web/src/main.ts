@@ -1,5 +1,5 @@
 // The Stillfield page. Media is decoded here frame by frame (seeking, never playing) and screened in a worker.
-import { decodeGif, loopGifFrames, CLIPS } from '../../src/core/index.ts';
+import { damagedGifMessage, decodeGif, loopGifFrames, CLIPS } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
@@ -269,6 +269,7 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   const reasons: Reason[] = gif.truncated
     ? [{ code: 'incomplete', level: 'warn', message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.` }]
     : [];
+  if (gif.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
   runJob(signal, async (w) => {
     post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps: 30, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
     for (let i = 0; i < seq.length; i++) {

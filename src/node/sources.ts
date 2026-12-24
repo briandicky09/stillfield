@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
-import { decodeGif, loopGifFrames } from '../core/gif.ts';
+import { damagedGifMessage, decodeGif, loopGifFrames } from '../core/gif.ts';
 import type { MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -167,6 +167,9 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
       level: 'warn',
       message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.`,
     });
+  }
+  if (gif.damagedFrames) {
+    reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
   }
   const frames = (async function* () {
     for (const s of seq) yield { data: gif.frames[s.frame], t: s.t };
