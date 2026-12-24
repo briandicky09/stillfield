@@ -1,5 +1,5 @@
-// The picture that is screened is the one a screen shows: HDR and wide gamut colours, transparency and
-// pixel shape. Each clip has a plain twin that is known to fail.
+// The picture that is screened is the one a screen shows: HDR and wide gamut colours, transparency, pixel shape, the
+// right video track. Each clip has a plain twin that is known to fail.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -149,4 +149,19 @@ test('pixels that are not square count with the area they cover on the screen', 
   ff(['-i', wide, '-c', 'copy', '-bsf:v', 'h264_metadata=display_orientation=insert:rotate=90', turned]);
   const info = probe(turned);
   if (info.rotation) assert.deepEqual([info.width, info.height], [1080, 1440]);
+});
+
+test('the track that players show is screened, not a cover picture, a still or the largest track', () => {
+  const flash = ['-f', 'lavfi', '-i', `color=black:s=320x240:r=${FPS}:d=2,drawbox=c=white:t=fill:enable='${FLASH}'`];
+  const grey = (size: string, d: number) => ['-f', 'lavfi', '-i', `color=gray:s=${size}:r=${FPS}:d=${d}`];
+  const encode = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'];
+  // an animated AVIF is laid out like this: its first picture, then the moving track
+  const still = join(OUT, 'still-first.mp4');
+  ff([...grey('320x240', 1 / FPS), ...flash, '-map', '0', '-map', '1', ...encode, still]);
+  assert.equal(report(still).wcag231, 'fail');
+  const larger = join(OUT, 'larger-second.mkv');
+  ff([...flash, ...grey('640x480', 2), '-map', '0', '-map', '1', ...encode, '-disposition:v', '0', larger]);
+  const rep = report(larger);
+  assert.equal(rep.wcag231, 'fail');
+  assert.ok(rep.media.notes.some((n: string) => /holds 2 video tracks/.test(n)), rep.media.notes.join());
 });

@@ -69,6 +69,9 @@ export interface Probe {
   videoStartTime?: number;
   /** The video track's native duration in the MOV family, before any fallback estimates. */
   movDuration?: number;
+  /** Position of the video stream in the file, for ffmpeg's -map, and how many moving pictures the file holds. */
+  streamIndex: number;
+  videoStreams: number;
   /** Container track ID of the selected video stream, when the format reports a numeric ID. */
   videoTrackId?: number;
   /** Codec of the first audio stream ('' when there is none). */
@@ -90,13 +93,20 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
   const j = JSON.parse(r.stdout);
-  const v = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'video');
+  // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
+  // its first picture as a stream of one frame.
+  const videos = (j.streams || []).filter((s: { codec_type: string; disposition?: { attached_pic?: number } }) =>
+    s.codec_type === 'video' && !s.disposition?.attached_pic);
+  const moving = videos.filter((s: { nb_frames?: string }) => s.nb_frames !== '1');
+  const pool = moving.length ? moving : videos;
+  const v = pool.find((s: { disposition?: { default?: number } }) => s.disposition?.default) ?? pool[0];
   if (!v) throw new Error(`${file} has no video stream`);
+  if (!(v.width > 0 && v.height > 0)) throw new Error(`the picture size of ${file} could not be read; try a newer ffmpeg`);
   const fps = ratio(v.avg_frame_rate) || ratio(v.r_frame_rate) || 30;
   const sideRot = (v.side_data_list || []).find((d: { rotation?: number }) => typeof d.rotation === 'number')?.rotation;
   const rotation = Number(sideRot ?? v.tags?.rotate ?? 0) || 0;
@@ -150,6 +160,8 @@ export function probe(file: string): Probe {
     startTime: Number(j.format?.start_time) || 0,
     videoStartTime,
     movDuration,
+    streamIndex: v.index ?? 0,
+    videoStreams: pool.length,
     videoTrackId,
     audioCodec: audio?.codec_name || '',
   };
@@ -227,7 +239,7 @@ export async function* decodeVideo(
   args.push('-i', file);
   if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
-    '-an', '-sn', '-dn',
+    '-map', `0:${info.streamIndex}`,
     '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
     ...passthroughArgs(),
     '-f', 'rawvideo', '-pix_fmt', format, 'pipe:1',

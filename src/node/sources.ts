@@ -133,6 +133,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
   if (info.rotation) notes.push(`The video carries a ${info.rotation} degree display rotation; it was screened as shown (${info.width} x ${info.height}).`);
   if (info.pixelAspect !== 1) notes.push(`The video's pixels are not square; it was screened in the shape it is shown in (${info.width} x ${info.height}).`);
   if (info.interlaced) notes.push('Interlaced video, screened frame by frame. A flash that changes with every field looks like steady stripes in the frames and is not seen.');
+  if (info.videoStreams > 1) notes.push(`The file holds ${info.videoStreams} video tracks; only the one that players show first was screened.`);
   notes.push('Decoded by ffmpeg and treated as sRGB.');
   const reasons: Reason[] = [];
   if (info.alpha && /^vp[89]$/.test(info.codec) && !vpxDecoder(info.codec)) {
