@@ -1,5 +1,5 @@
 // Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts sample durations) and
-// WebM or Matroska (the video track's DefaultDuration). Returns null when the file does not say (fragmented MP4,
+// WebM or Matroska (the video track's DefaultDuration, and the times of its blocks). Returns null when the file does not say (fragmented MP4,
 // WebM from MediaRecorder, other containers); the page then warns that frames may have been missed.
 
 export interface FrameRate {
@@ -47,6 +47,42 @@ function boxes(b: Uint8Array, from: number, to: number): Box[] {
 
 const child = (b: Uint8Array, box: Box, type: string) => boxes(b, box.start, box.end).find((x) => x.type === type);
 
+/** Typical and fastest frame duration, in ticks, of frames in the order they are shown (`second` ticks to a second). */
+function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number } {
+  // Fastest rate held for at least 3 frames in a row: over every run of 3 consecutive frames, the longest of the
+  // three durations, and the shortest such run. A short burst counts however rare it is; one glitch does not.
+  // Cutting each entry to at most 3 frames keeps every distinct run of 3.
+  const seq: number[] = [];
+  for (const e of entries) for (let i = 0; i < Math.min(e.count, 3); i++) seq.push(e.delta);
+  let fastest = Infinity;
+  for (let i = 0; i + 3 <= seq.length; i++) fastest = Math.min(fastest, Math.max(seq[i], seq[i + 1], seq[i + 2]));
+  if (!Number.isFinite(fastest)) fastest = Math.min(...seq);
+  const frames = entries.reduce((n, e) => n + e.count, 0);
+  const sorted = [...entries].sort((a, b) => a.delta - b.delta);
+  const at = (q: number): number => {
+    const k = Math.floor(q * (frames - 1));
+    let seen = 0;
+    for (const e of sorted) {
+      seen += e.count;
+      if (seen > k) return e.delta;
+    }
+    return sorted[sorted.length - 1].delta;
+  };
+  const typical = at(0.5);
+  // Short flashes between long frames never make 3 short frames in a row. Three frames within one second that are
+  // much shorter than the typical one count too; smaller differences are rounding.
+  const short: { t: number; delta: number }[] = [];
+  let t = 0;
+  for (const e of entries) {
+    if (e.delta < typical * 0.67) for (let i = 0; i < Math.min(e.count, 3); i++) short.push({ t: t + i * e.delta, delta: e.delta });
+    t += e.count * e.delta;
+  }
+  for (let i = 0; i + 3 <= short.length; i++) {
+    if (short[i + 2].t - short[i].t <= second) fastest = Math.min(fastest, Math.max(short[i].delta, short[i + 1].delta, short[i + 2].delta));
+  }
+  return { typical, fastest };
+}
+
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
 export function mp4Rate(moov: Uint8Array): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
@@ -76,37 +112,7 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
       }
     }
     if (!frames) return null; // fragmented MP4: the sample table lives in the fragments
-    // Fastest rate held for at least 3 frames in a row: over every run of 3 consecutive frames, the longest of the
-    // three durations, and the shortest such run. A short burst counts however rare it is; one glitch does not.
-    // Cutting each stts entry to at most 3 frames keeps every distinct run of 3.
-    const seq: number[] = [];
-    for (const e of entries) for (let i = 0; i < Math.min(e.count, 3); i++) seq.push(e.delta);
-    let fastest = Infinity;
-    for (let i = 0; i + 3 <= seq.length; i++) fastest = Math.min(fastest, Math.max(seq[i], seq[i + 1], seq[i + 2]));
-    if (!Number.isFinite(fastest)) fastest = Math.min(...seq);
-    const ordered = [...entries];
-    entries.sort((a, b) => a.delta - b.delta);
-    const at = (q: number): number => {
-      const k = Math.floor(q * (frames - 1));
-      let seen = 0;
-      for (const e of entries) {
-        seen += e.count;
-        if (seen > k) return e.delta;
-      }
-      return entries[entries.length - 1].delta;
-    };
-    const typical = at(0.5);
-    // Short flashes between long frames never make 3 short frames in a row. Three frames within one second that are
-    // much shorter than the typical one count too; smaller differences are rounding.
-    const short: { t: number; delta: number }[] = [];
-    let t = 0;
-    for (const e of ordered) {
-      if (e.delta < typical * 0.67) for (let i = 0; i < Math.min(e.count, 3); i++) short.push({ t: t + i * e.delta, delta: e.delta });
-      t += e.count * e.delta;
-    }
-    for (let i = 0; i + 3 <= short.length; i++) {
-      if (short[i + 2].t - short[i].t <= timescale) fastest = Math.min(fastest, Math.max(short[i].delta, short[i + 1].delta, short[i + 2].delta));
-    }
+    const { typical, fastest } = pace(entries, timescale);
     const fps = timescale / typical;
     return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
   }
@@ -177,11 +183,67 @@ export function webmRate(b: Uint8Array): FrameRate | null {
   return r === 'stop' ? null : r;
 }
 
+const TRACK_NUMBER = 0xd7;
+const INFO = 0x1549a966;
+const TIMESTAMP_SCALE = 0x2ad7b1;
+const CLUSTER_TIME = 0xe7;
+const BLOCK_GROUP = 0xa0;
+const BLOCK = 0xa1;
+const SIMPLE_BLOCK = 0xa3;
+const OPENED = new Set([SEGMENT, INFO, TRACKS, TRACK_ENTRY, CLUSTER, BLOCK_GROUP]);
+const READ_STEP = 8 << 20;
+
+/**
+ * Fastest rate from the times of a WebM's own frames. DefaultDuration is only one number: in a file with a variable
+ * frame rate it is the average, and short flashes between long frames are missed at that rate.
+ */
+async function webmFastest(blob: Blob): Promise<number> {
+  let buf: Uint8Array = new Uint8Array(0);
+  let at = 0; // where buf starts in the file
+  let scale = 1e6; // nanoseconds in a tick
+  let cluster = 0;
+  let number = 0;
+  let video = -1;
+  const times: number[] = [];
+  for (let p = 0; p < blob.size; ) {
+    if (p < at || p + 64 > at + buf.length) {
+      buf = await bytes(blob, p, p + READ_STEP);
+      at = p;
+    }
+    const q = p - at;
+    const id = vint(buf, q, true);
+    const size = id && vint(buf, q + id.len, false);
+    if (!id || !size) break;
+    const start = q + id.len + size.len;
+    let v = 0;
+    if (size.value <= 8) for (let i = 0; i < size.value; i++) v = v * 256 + buf[start + i];
+    if (id.value === TIMESTAMP_SCALE) scale = v;
+    else if (id.value === CLUSTER_TIME) cluster = v;
+    else if (id.value === TRACK_NUMBER) number = v;
+    else if (id.value === TRACK_TYPE && v === 1 && video < 0) video = number;
+    else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+      const track = vint(buf, start, false);
+      if (track && track.value === video) times.push(cluster + (((buf[start + track.len] << 24) | (buf[start + track.len + 1] << 16)) >> 16));
+    }
+    if (OPENED.has(id.value)) p = at + start;
+    else if (size.unknown) break;
+    else p = at + start + size.value;
+  }
+  times.sort((a, b) => a - b); // stored in decoding order
+  const entries = times.slice(1).map((t, i) => ({ count: 1, delta: t - times[i] })).filter((e) => e.delta > 0);
+  if (!entries.length || !(scale > 0)) return 0;
+  const second = 1e9 / scale;
+  const { typical, fastest } = pace(entries, second);
+  // Times are usually rounded to 1 ms, so a constant rate can look that much faster than it is.
+  return second / (Math.min(typical, fastest) + second / 1000);
+}
+
 export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
   try {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
-      return webmRate(await bytes(blob, 0, 4 << 20));
+      const rate = webmRate(await bytes(blob, 0, 4 << 20));
+      return rate && { ...rate, maxFps: Math.max(rate.fps, await webmFastest(blob)) };
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole
