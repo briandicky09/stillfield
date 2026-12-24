@@ -145,7 +145,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
       capped,
     },
     status,
-    frames: decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, fps: info.fps, status }),
+    frames: decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status }),
   };
 }
 

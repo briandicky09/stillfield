@@ -1,5 +1,6 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
+import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
 
 export class ToolMissingError extends Error {}
 
@@ -52,6 +53,11 @@ export interface Probe {
   transfer: string;
   primaries: string;
   hasAudio: boolean;
+  /** The input container start time, used to align copied audio to decoded video timestamps. */
+  startTime?: number;
+  videoStartTime?: number;
+  /** The video track's native duration in the MOV family, before any fallback estimates. */
+  movDuration?: number;
   /** Codec of the first audio stream ('' when there is none). */
   audioCodec: string;
   /** Display rotation in degrees from the stream's display matrix (ffmpeg applies it when decoding). */
@@ -68,7 +74,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,pix_fmt,color_transfer,color_primaries:stream_side_data=rotation:stream_tags=rotate,DURATION:format=duration', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries:stream_side_data_list:stream_tags=rotate,DURATION:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -83,15 +89,22 @@ export function probe(file: string): Probe {
   const audio = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'audio');
   const hasAudio = !!audio;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
-  // Matroska keeps the stream length in a DURATION tag (HH:MM:SS.fraction)
+  const videoStartTime = Number(v.start_time) || 0;
+  // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
   const tag = /^(\d+):(\d+):([\d.]+)$/.exec(String(v.tags?.DURATION ?? ''));
   const tagDuration = tag ? Number(tag[1]) * 3600 + Number(tag[2]) * 60 + Number(tag[3]) : NaN;
-  const streamDuration = Number(v.duration);
+  const formatEncoder = j.format?.tags?.ENCODER ?? j.format?.tags?.encoder;
+  const ffmpegMatroska = j.format?.format_name?.includes('matroska') && /^Lavf/.test(formatEncoder ?? '');
+  const movDuration = j.format?.format_name?.split(',').includes('mov') && Number(v.duration) > 0
+    ? Number(v.duration) : undefined;
+  const taggedDuration = ffmpegMatroska ? tagDuration - videoStartTime : tagDuration;
+  // ffprobe can report the longer container duration on each stream when Matroska lacks a native stream length.
+  const streamDuration = ffmpegMatroska && taggedDuration > 0 ? taggedDuration : Number(v.duration);
   const videoDuration =
     Number.isFinite(streamDuration) && streamDuration > 0
       ? streamDuration
-      : Number.isFinite(tagDuration) && tagDuration > 0
-        ? tagDuration
+      : Number.isFinite(taggedDuration) && taggedDuration > 0
+        ? taggedDuration
         : frames && fps
           ? frames / fps
           : !hasAudio && Number(j.format?.duration) > 0
@@ -110,6 +123,9 @@ export function probe(file: string): Probe {
     transfer: v.color_transfer || '',
     primaries: v.color_primaries || '',
     hasAudio,
+    startTime: Number(j.format?.start_time) || 0,
+    videoStartTime,
+    movDuration,
     audioCodec: audio?.codec_name || '',
   };
 }
@@ -117,12 +133,16 @@ export function probe(file: string): Probe {
 export interface DecodedFrame {
   data: Uint8Array;
   t: number;
+  /** Presentation time relative to the input container, before subtracting the first video timestamp. */
+  sourceTime: number;
 }
 
 /** What a decode run found besides frames: filled in as decoding goes, final once the generator has ended. */
 export interface DecodeStatus {
   frames: number;
   lastT: number;
+  /** Whether a constant-rate encode would change frame placement or the final hold. */
+  variableTiming?: boolean;
   /**
    * End of the last frame read (its timestamp plus its own duration, from showinfo), or null when ffmpeg did not
    * give the duration (ffmpeg before 5.0, or a frame without one).
@@ -148,11 +168,12 @@ export async function* decodeVideo(
   file: string,
   width: number,
   height: number,
-  opts: { maxSeconds?: number; fps?: number; status?: DecodeStatus } = {},
+  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus },
 ): AsyncGenerator<DecodedFrame> {
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
-  const fps = opts.fps && opts.fps > 0 ? opts.fps : 30;
+  const { info } = opts;
+  const fps = info.fps > 0 ? info.fps : 30;
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'info', '-i', file];
   if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
@@ -165,6 +186,7 @@ export async function* decodeVideo(
   const frameBytes = width * height * 3;
   const times: number[] = [];
   const durations: number[] = [];
+  let timeBase = 0;
   let errTail = '';
   let errBuf = '';
   p.stderr.setEncoding('utf8');
@@ -174,11 +196,13 @@ export async function* decodeVideo(
     while ((nl = errBuf.indexOf('\n')) >= 0) {
       const line = errBuf.slice(0, nl);
       errBuf = errBuf.slice(nl + 1);
-      const m = /Parsed_showinfo.*\bpts_time:\s*(-?[\d.]+)/.exec(line);
+      const base = /Parsed_showinfo.*config in time_base:\s*(\d+\/\d+)/.exec(line);
+      if (base) timeBase = ratio(base[1]);
+      const m = /Parsed_showinfo.*\bn:\s*\d+\s+pts:\s*(\S+)\s+pts_time:\s*(\S+)/.exec(line);
       if (m) {
-        times.push(Number(m[1]));
-        const d = /\bduration_time:\s*([\d.]+)/.exec(line);
-        durations.push(d ? Number(d[1]) : NaN);
+        times.push(timeBase ? Number(m[1]) * timeBase : Number(m[2]));
+        const d = /\bduration:\s*(\d+)\s+duration_time:\s*([+eE\d.]+)/.exec(line);
+        durations.push(d ? (timeBase ? Number(d[1]) * timeBase : Number(d[2])) : NaN);
       }
       else if (line.trim()) {
         errTail = line;
@@ -191,6 +215,7 @@ export async function* decodeVideo(
   let have = 0;
   let index = 0;
   let firstPts: number | null = null;
+  let lastPts: number | null = null;
   const waitTime = async (i: number): Promise<number | undefined> => {
     for (let k = 0; k < 200 && times.length <= i; k++) await new Promise((r) => setTimeout(r, 5));
     return times[i];
@@ -205,20 +230,38 @@ export async function* decodeVideo(
       pending = rest.length ? [rest] : [];
       have = rest.length;
       let t = await waitTime(index);
-      if (t === undefined || !Number.isFinite(t)) t = index / fps;
+      if (t === undefined || !Number.isFinite(t)) t = lastPts === null ? 0 : lastPts + 1 / fps;
+      lastPts = t;
       if (firstPts === null) firstPts = t;
-      index++;
-      status.frames = index;
-      status.lastT = t - firstPts;
-      const own = durations[index - 1];
-      status.lastEnd = own !== undefined && Number.isFinite(own) && own > 0 ? status.lastT + own : null;
-      yield { data, t: t - firstPts };
+      const relative = t - firstPts;
+      // Container clocks can round a genuinely constant cadence by one tick (notably 1 ms in Matroska).
+      const tolerance = Math.max(1e-6, Math.min(timeBase, 0.001));
+      const own = durations[index];
+      if (Math.abs(relative - index / fps) > tolerance || Math.abs(firstPts) > tolerance ||
+          (Number.isFinite(own) && own > 0 && Math.abs(own - 1 / fps) > tolerance)) {
+        status.variableTiming = true;
+      }
+      status.frames = ++index;
+      status.lastT = relative;
+      status.lastEnd = Number.isFinite(own) && own > 0 ? relative + own : null;
+      yield { data, t: relative, sourceTime: t };
     }
   }
   const code = await exit;
   status.exitCode = code;
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
+  // MOV edit lists can shorten the reported last packet by the video start offset. On this clock
+  // (relative to the first decoded frame), the native track length is already the expected end.
+  // Keep the normal coverage check for partial decodes and duration gaps with any other shape.
+  const offset = (info.videoStartTime ?? 0) - (info.startTime ?? 0);
+  const tolerance = 0.001;
+  if (code === 0 && status.errors.length === 0 && !opts.maxSeconds && index === info.frames &&
+      info.movDuration !== undefined && status.lastEnd !== null && offset > tolerance &&
+      firstPts !== null && Math.abs(firstPts - offset) <= tolerance &&
+      Math.abs(info.movDuration - status.lastEnd - offset) <= tolerance) {
+    status.lastEnd = info.movDuration;
+  }
 }
 
 const MP4_AUDIO = new Set(['aac', 'mp3', 'alac', 'ac3', 'eac3']);
@@ -243,17 +286,92 @@ export function encodeVideo(
     // GIF muxer: -loop 0 loops forever, -1 plays once, n repeats n times
     args.push('-vf', 'split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a', '-loop', String(opts.loop ?? 0), out);
   } else {
-    // audio is copied when MP4 takes it everywhere, otherwise re-encoded to AAC (PCM, Vorbis and others are not
-    // allowed in MP4 by older ffmpeg builds and many players)
-    if (opts.audioFrom) {
-      const copy = MP4_AUDIO.has(opts.audioCodec ?? '');
-      args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?', ...(copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k']));
-    }
-    const x264 = spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264');
-    if (x264) args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '16');
-    else args.push('-c:v', 'mpeg4', '-q:v', '2');
-    args.push('-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-movflags', '+faststart', out);
+    args.push(...videoOutputArgs(out, opts));
   }
+  return startEncoder(args, out);
+}
+
+function videoOutputArgs(
+  out: string,
+  opts: { audioFrom?: string; audioCodec?: string; audioOffset?: number; timed?: boolean },
+): string[] {
+  const args: string[] = [];
+  // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
+  if (opts.audioFrom) {
+    const copy = MP4_AUDIO.has(opts.audioCodec ?? '');
+    if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
+    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?', ...(copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k']));
+  }
+  const x264 = spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264');
+  if (x264) args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '16');
+  else args.push('-c:v', 'mpeg4', '-q:v', '2');
+  if (opts.timed) {
+    // MPEG-4 Part 2 needs a denominator below 65536. With no B-frames, the last sample can carry its own duration.
+    args.push(...passthroughArgs(), '-enc_time_base', x264 ? `1/${TICKS_PER_SECOND}` : '1/60000', '-bf', '0');
+  }
+  return [...args, '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-movflags', '+faststart', out];
+}
+
+// Older ffmpeg encoders don't propagate the final block duration. Give the input track a nominal
+// duration matching the last packet, which the output muxer can use for its final sample.
+function legacyTrackDuration(input: string, info: Probe): number | undefined {
+  const version = ffmpegVersion();
+  if (!version || version[0] >= 7) return;
+  if (info.videoDuration === null) return 1 / info.fps;
+  const end = (info.videoStartTime ?? 0) + info.videoDuration;
+  const r = spawnSync(bin('ffprobe'), [
+    '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
+    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', input,
+  ], { encoding: 'utf8', maxBuffer: 16 << 20 });
+  let lastPts = -Infinity;
+  let duration = 1 / info.fps;
+  for (const line of (r.stdout ?? '').split('\n')) {
+    const [pts, hold] = line.split(',').map(Number);
+    if (line && Number.isFinite(pts) && pts > lastPts) {
+      lastPts = pts;
+      if (hold > 0) duration = hold;
+    }
+  }
+  return r.status === 0 && Number.isFinite(lastPts) && end > lastPts ? end - lastPts : duration;
+}
+
+export function encodeTimedVideo(out: string, width: number, height: number, input: string, info: Probe) {
+  requireFfmpeg();
+  // The video timestamps are already relative to the input start. Apply the same origin to the original audio.
+  const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-copyts', '-f', 'matroska', '-i', 'pipe:0'];
+  const nominalDuration = legacyTrackDuration(input, info);
+  const encoder = startEncoder([...args, ...videoOutputArgs(out, {
+    audioFrom: info.hasAudio ? input : undefined,
+    audioCodec: info.audioCodec,
+    audioOffset: -(info.startTime ?? 0),
+    timed: true,
+  })], out);
+  let last = -1;
+  let pending: { frame: Uint8Array; time: number } | undefined;
+  async function writeFrame(frame: Uint8Array, time: number, duration: number) {
+    if (last < 0) await encoder.write(timedRgbHeader(width, height, nominalDuration));
+    const tick = Math.max(last + 1, Math.round(time * TICKS_PER_SECOND));
+    const hold = Math.max(1, Math.round(duration * TICKS_PER_SECOND));
+    await encoder.write(timedRgbFrameHeader(frame.length, tick, hold));
+    await encoder.write(frame);
+    last = tick;
+  }
+  return {
+    async write(frame: Uint8Array, time: number) {
+      if (pending) await writeFrame(pending.frame, pending.time, time - pending.time);
+      pending = { frame, time };
+    },
+    async close(finalDuration: number) {
+      try {
+        if (pending) await writeFrame(pending.frame, pending.time, finalDuration);
+      } finally {
+        await encoder.close();
+      }
+    },
+  };
+}
+
+function startEncoder(args: string[], out: string): Encoder {
   const p = spawn(bin('ffmpeg'), args, { stdio: ['pipe', 'ignore', 'pipe'] });
   let err = '';
   p.stderr.setEncoding('utf8');

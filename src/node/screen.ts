@@ -6,7 +6,7 @@ import { decodeGif, loopGifFrames } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, Reason, Report } from '../core/types.ts';
-import { decodeVideo, encodeVideo, probe } from './ffmpeg.ts';
+import { decodeVideo, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
 import { openSource } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
@@ -19,6 +19,10 @@ export interface ScreenOptions extends OpenOptions {
 }
 
 export async function screen(input: string, opts: ScreenOptions = {}): Promise<Report> {
+  return (await screenWithTiming(input, opts)).report;
+}
+
+async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ report: Report; variableTiming: boolean }> {
   const src = await openSource(input, opts);
   const a = new FlashAnalyzer({
     width: src.width,
@@ -47,7 +51,10 @@ export async function screen(input: string, opts: ScreenOptions = {}): Promise<R
   r.media.notes = [...src.notes, ...r.media.notes];
   r.media.width = src.mediaSize?.width ?? src.width;
   r.media.height = src.mediaSize?.height ?? src.height;
-  return r;
+  const duration = src.expected?.duration;
+  const variableTiming = !!src.status?.variableTiming ||
+    (src.status !== undefined && duration != null && Math.abs(duration - a.frames / src.fps) > 0.001);
+  return { report: r, variableTiming };
 }
 
 /**
@@ -110,6 +117,7 @@ export interface FixResult {
   before: Report;
   after: Report;
   tries: { tau: number; wcag231: Report['wcag231']; verdict: Report['verdict'] }[];
+  timingWarning?: string;
 }
 
 export function defaultFixPath(input: string): string {
@@ -133,7 +141,7 @@ export async function fix(
   if (isGif ? outExt !== '.gif' : !['.mp4', '.mov', '.m4v', '.mkv'].includes(outExt)) {
     throw new Error(`--fix-out must end in ${isGif ? '.gif for a GIF input' : '.mp4, .mov, .m4v or .mkv for a video input'} (got "${out}")`);
   }
-  const before = await screen(input, opts);
+  const { report: before, variableTiming } = await screenWithTiming(input, opts);
   if (!before.complete) throw new Error('the input could not be read in full (see the warnings), so no reduced flash version was written');
   if (isGif) {
     const g = decodeGif(new Uint8Array(readFileSync(input)), { background: opts.background });
@@ -142,6 +150,7 @@ export async function fix(
   const tries: FixResult['tries'] = [];
   let tau = opts.tau ?? 1;
   let after = before;
+  let timingWarning: string | undefined;
   const maxTries = opts.maxTries ?? 3;
   // Write to a new file of this run's own next to the output (same extension, so ffmpeg picks the same muxer), and
   // move it into place only once it is written and screened. Cleanup only ever deletes that file, never `out`.
@@ -150,7 +159,7 @@ export async function fix(
   try {
     for (let i = 0; i < maxTries; i++) {
       if (isGif) await fixGif(input, tmp, before, tau, opts);
-      else await fixVideo(input, tmp, before, tau);
+      else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming);
       // screen the written file, at the same display size and rules as the input
       after = await screen(tmp, { ...opts, display: before.settings.display, loop: true });
       after.media.source = out;
@@ -167,7 +176,7 @@ export async function fix(
     rmSync(tmp, { force: true });
     throw e;
   }
-  return { output: out, before, after, tries };
+  return { output: out, before, after, tries, ...(timingWarning && { timingWarning }) };
 }
 
 /**
@@ -182,7 +191,7 @@ export function sameFile(a: string, b: string): boolean {
   return sa.dev === sb.dev && sa.ino === sb.ino;
 }
 
-async function fixVideo(input: string, out: string, before: Report, tau: number): Promise<void> {
+async function fixVideo(input: string, out: string, before: Report, tau: number, variableTiming: boolean): Promise<string | undefined> {
   const info = probe(input);
   // process at the source size, capped at 1920 px wide to keep memory reasonable
   const k = Math.min(1, 1920 / info.width);
@@ -197,17 +206,32 @@ async function fixVideo(input: string, out: string, before: Report, tau: number)
     tau,
     fps: info.fps,
   });
-  const enc = encodeVideo(out, w, h, Math.round(info.fps * 1000) / 1000, {
-    audioFrom: info.hasAudio ? input : undefined,
-    audioCodec: info.audioCodec,
-  });
+  const enc: {
+    write(frame: Uint8Array, time: number): Promise<void>;
+    close(finalDuration: number): Promise<void>;
+  } = variableTiming ? encodeTimedVideo(out, w, h, input, info) :
+    encodeVideo(out, w, h, Math.round(info.fps * 1000) / 1000, {
+      audioFrom: info.hasAudio ? input : undefined,
+      audioCodec: info.audioCodec,
+    });
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
+  let finalDuration: number;
   try {
-    for await (const f of decodeVideo(input, w, h, { fps: info.fps, status })) await enc.write(filter.process(f.data, f.t));
+    for await (const f of decodeVideo(input, w, h, { info, status })) await enc.write(filter.process(f.data, f.t), f.sourceTime);
   } finally {
-    await enc.close();
+    const end = status.lastEnd ?? info.videoDuration;
+    finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
+    await enc.close(finalDuration);
   }
   if (status.exitCode !== 0) throw new Error(`ffmpeg stopped while reading ${input}: ${status.errors.join('; ')}`);
+  if (variableTiming) {
+    const writtenDuration = probe(out).videoDuration;
+    const expectedDuration = status.lastT + finalDuration;
+    // The Matroska muxer rounds to milliseconds. Older ffmpeg encoders can drop much more.
+    if (writtenDuration !== null && writtenDuration + 0.001 < expectedDuration) {
+      return `ffmpeg shortened the video by ${(expectedDuration - writtenDuration).toFixed(3)} s. The final video frame may be held for less time. Try a newer ffmpeg build.`;
+    }
+  }
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {

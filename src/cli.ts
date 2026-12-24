@@ -143,6 +143,7 @@ async function main(argv: string[]): Promise<number> {
           throw new Error('--fix works on video files and GIFs only. Use a local media file.');
         }
         const res = await fix(input, fixOut, opts);
+        if (res.timingWarning) console.error(`stillfield: ${input}: warning: ${res.timingWarning}`);
         report = res.before;
         jsonOut.push({ before: strip(res.before, values.timeline), after: strip(res.after, values.timeline), output: res.output, tries: res.tries });
         if (!values.json) {
