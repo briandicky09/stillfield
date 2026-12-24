@@ -14,6 +14,7 @@ checker listed below say the same about themselves.
 | WCAG 2.2, W3C Recommendation 12 December 2024, https://www.w3.org/TR/WCAG22/ | yes | SC 2.3.1 text (normative), definitions of "flash", "general flash and red flash thresholds", "relative luminance" |
 | Understanding SC 2.3.1, https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html | yes | Informative notes: 341 x 256 CSS px block, the 87,296 CSS px sentence, analyse at the largest scale, loop GIFs, BT.1702 quote for non sRGB, the WCAG 2.2 red flash formula |
 | Trace Center PEAT page, https://trace.umd.edu/peat/ | yes (the page, not the tool) | PEAT's wording of the area rule: "one quarter of any 341 x 256 pixel rectangle ... viewed at 1024 by 768"; detects general flash, red flash, extended flash warnings |
+| ITU-R BT.2100-3 (02/2025), BT.2087-0 (10/2015), Report BT.2408-7 (09/2023), https://www.itu.int/rec/R-REC-BT/en (English PDFs, opened 2026-12-24) | yes | PQ and HLG transfer functions, the HLG system gamma of 1.2 at 1,000 cd/m2; BT.2020 and BT.709 primaries; HDR reference white of 203 cd/m2 |
 | ITU-R BT.1702-3 (11/2023), https://www.itu.int/rec/R-REC-BT.1702-3-202311-I/en (English PDF) | yes | Broadcast rule: 20 cd/m2 change with darker image under 160 cd/m2 on a 200 cd/m2 SDR display; more than three flashes (six changes) in any second; 25% of the displayed screen; the five second note; Annex 4 adaptive temporal filtering |
 | EA IRIS, https://github.com/electronicarts/IRIS, BSD-3-Clause, last push 2025-01-14 | yes, through the GitHub API | Algorithm and thresholds read from `src/Flash.cpp`, `FlashDetection.cpp`, `TransitionTracker.*`, `RedSaturation.h`, `config/appsettings.json` |
 | Ofcom guidance note on flashing images | **not opened**: www.ofcom.org.uk answers robots.txt with HTTP 403, so no page was fetched | nothing is taken from it |
@@ -167,6 +168,10 @@ blinking detail does not trigger it.
    - `warn`, extended flashing: field rate >= 4 (two flashes or more a second) for 4 s or more within 5 s. This is
      IRIS's "extended failure" and BT.1702's five second note. WCAG has no such rule, so it never changes the
      WCAG result.
+   - `warn`, bright HDR flashes (`hdr-flash`): WCAG counts no flash whose darker side is 0.8 or more of white. For HDR,
+     BT.1702 does: 20 cd/m2 while the darker image is below 160 cd/m2, and a Michelson contrast of more than 1/17
+     above. HDR video is counted a second time by that rule, with the rate and area of steps 4 and 5. When only that
+     count is over the limit, the report warns; it never changes `wcag231`.
    - `warn`, small frame: see section 4.
    - `warn`, coverage (not fully screened): `incomplete` (decoding stopped early, the file is shorter than it says,
      ffmpeg reported damaged data, a length cap was reached, a page capture timed out), `sample-rate` (the content
@@ -190,9 +195,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   even though the scene is not "flashing" as a whole. Stillfield can count that as flashing. Harding style
   analysers that use region mean luminance count less of it.
 - Spatial patterns (BT.1702 Guideline 2, IRIS pattern detection) are not checked. 2.3.1 is about flashes.
-- Display gamma, brightness, HDR and viewing distance are unknown. Content is treated as sRGB on an sRGB display
+- Display gamma, brightness and viewing distance are unknown. Content is treated as sRGB on an sRGB display
   (WCAG Note 3: "authors should evaluate using sRGB colorspace"). HDR and wide gamut sources are converted to sRGB
-  by ffmpeg and that is flagged.
+  (section 6) and the report says so.
 - When Stillfield samples (page capture, the web page seeking a video), rates under 20 fps can hide fast flashing
   between samples: `low-frame-rate` is then a warning. For decoded video, GIFs and PNG files the frames are the
   content, so a low frame rate is only noted (`info`).
@@ -201,7 +206,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
 
 - **Video**: decoded by the system ffmpeg (4.4 or newer; `-vsync passthrough` before 5.1, `-fps_mode` after) to
   rgb24 at the display size (area scaling), frame timestamps kept. ffmpeg applies the stream's display rotation
-  while decoding, so a quarter turn swaps the size used. ffmpeg output is treated as sRGB. If ffmpeg is missing the
+  while decoding, so a quarter turn swaps the size used. If ffmpeg is missing the
   CLI says so and exits 2. ffmpeg's area scaling averages gamma encoded values before the linear cell average of
   section 5, so very fine detail (1 px lines) flashing at full contrast reads slightly lower in luminance change
   than a linear downscale would give; flashes over areas bigger than a few pixels are not affected.
@@ -213,6 +218,13 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. A
   fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
   exactly at a fragment boundary cannot be told from a complete shorter file.
+  The picture is screened as a screen shows it:
+  - PQ and HLG video, and video with BT.2020 or Display P3 primaries, is decoded to 16 bits and converted to sRGB:
+    the BT.2100 transfer function (HLG on a 1,000 cd/m2 display), 203 cd/m2 as relative luminance 1.0, the sRGB
+    primaries, then clipped. Read as if it were sRGB, the red (255, 0, 0) of an HDR video has a saturation ratio of
+    0.66 and would not count as saturated.
+  - Other video is treated as sRGB. When the file names no colour matrix, BT.709 is used from 720 lines up and BT.601
+    below, as Chrome does.
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
   pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
   a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the colour table is

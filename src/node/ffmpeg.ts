@@ -1,6 +1,7 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
 import { mp4LastSampleTiming } from './mp4-timing.ts';
+import { srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
 
 export class ToolMissingError extends Error {}
@@ -53,6 +54,8 @@ export interface Probe {
   pixFmt: string;
   transfer: string;
   primaries: string;
+  /** The colour matrix the file names ('' when it names none). */
+  matrix: string;
   hasAudio: boolean;
   /** The input container start time, used to align copied audio to decoded video timestamps. */
   startTime?: number;
@@ -77,7 +80,7 @@ export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries:stream_side_data_list:stream_tags=rotate,DURATION:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space:stream_side_data_list:stream_tags=rotate,DURATION:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -127,6 +130,7 @@ export function probe(file: string): Probe {
     pixFmt: v.pix_fmt || '',
     transfer: v.color_transfer || '',
     primaries: v.color_primaries || '',
+    matrix: /^(?:unknown|unspecified|reserved)?$/.test(v.color_space ?? '') ? '' : v.color_space,
     hasAudio,
     startTime: Number(j.format?.start_time) || 0,
     videoStartTime,
@@ -138,6 +142,8 @@ export function probe(file: string): Probe {
 
 export interface DecodedFrame {
   data: Uint8Array;
+  /** HDR video only: the light of each pixel for the BT.1702 rule (see flashSteps). */
+  steps?: Float32Array;
   t: number;
   /** Presentation time relative to the input container, before subtracting the first video timestamp. */
   sourceTime: number;
@@ -166,8 +172,15 @@ export interface DecodeStatus {
  */
 const DECODE_ERROR = /^(?:(?:\[[^\]]+\]\s*)+.*(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)|Error while decoding)/i;
 
+/** The colour matrix to read YUV with when the file names none: BT.709 for HD (ffmpeg would take BT.601 for any size). */
+function inputMatrix(info: Probe, hdr: boolean): string {
+  if (info.matrix) return '';
+  if (hdr || info.primaries === 'bt2020') return ':in_color_matrix=bt2020';
+  return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
+}
+
 /**
- * Decodes a video to rgb24 frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
+ * Decodes a video to 8 bit sRGB frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
  * Frames keep their own timing (variable frame rate is preserved).
  */
 export async function* decodeVideo(
@@ -180,16 +193,17 @@ export async function* decodeVideo(
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   const { info } = opts;
   const fps = info.fps > 0 ? info.fps : 30;
+  const toSrgb = srgbConverter(info.transfer, info.primaries);
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'info', '-i', file];
   if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
     '-an', '-sn', '-dn',
-    '-vf', `scale=${width}:${height}:flags=area,showinfo`,
+    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
     ...passthroughArgs(),
-    '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
+    '-f', 'rawvideo', '-pix_fmt', toSrgb ? 'rgb48le' : 'rgb24', 'pipe:1',
   );
   const p = spawn(bin('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  const frameBytes = width * height * 3;
+  const frameBytes = width * height * (toSrgb ? 6 : 3);
   const times: number[] = [];
   const durations: number[] = [];
   let timeBase = 0;
@@ -231,7 +245,9 @@ export async function* decodeVideo(
     have += chunk.length;
     while (have >= frameBytes) {
       const all = Buffer.concat(pending);
-      const data = new Uint8Array(all.buffer, all.byteOffset, frameBytes).slice();
+      let data: Uint8Array = new Uint8Array(all.buffer, all.byteOffset, frameBytes).slice();
+      let steps: Float32Array | undefined;
+      if (toSrgb) ({ rgb: data, steps } = toSrgb(new Uint16Array(data.buffer), 3));
       const rest = all.subarray(frameBytes);
       pending = rest.length ? [rest] : [];
       have = rest.length;
@@ -250,7 +266,7 @@ export async function* decodeVideo(
       status.frames = ++index;
       status.lastT = relative;
       status.lastEnd = Number.isFinite(own) && own > 0 ? relative + own : null;
-      yield { data, t: relative, sourceTime: t };
+      yield { data, steps, t: relative, sourceTime: t };
     }
   }
   const code = await exit;

@@ -6,6 +6,7 @@ import { damagedGifMessage, decodeGif, loopGifFrames } from '../core/gif.ts';
 import type { MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
+import { HDR_WHITE_NITS } from './pixels.ts';
 
 export type DisplaySpec = 'auto' | 'native' | 'fullscreen' | { width: number; height: number };
 
@@ -46,7 +47,9 @@ export interface Source {
   status?: DecodeStatus;
   /** Reasons the source found while producing frames (read after the frames have been consumed). */
   reasons?: import('../core/types.ts').Reason[];
-  frames: AsyncIterable<{ data: Uint8Array; t: number }>;
+  /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
+  hdr?: boolean;
+  frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
 export const REFERENCE = { width: 1024, height: 768 };
@@ -119,10 +122,13 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
   const width = Math.max(2, Math.round(d.width / 2) * 2);
   const height = Math.max(2, Math.round(d.height / 2) * 2);
   const notes: string[] = [];
-  if (/smpte2084|arib-std-b67/i.test(info.transfer) || /bt2020/i.test(info.primaries)) {
+  const hdr = /^(?:smpte2084|arib-std-b67)$/.test(info.transfer);
+  if (hdr) {
     notes.push(
-      `HDR or wide gamut source (${info.transfer || info.primaries}); converted to sRGB by ffmpeg without tone mapping, so luminance values are approximate. WCAG asks for HDR to be tested against ITU-R BT.1702.`,
+      `HDR source (${info.transfer}); converted to sRGB with ${HDR_WHITE_NITS} cd/m2 as white and brighter light clipped. Flashes in the brighter light were checked with the HDR rule of ITU-R BT.1702.`,
     );
+  } else if (/^(?:bt2020|smpte432)$/.test(info.primaries)) {
+    notes.push(`Wide gamut source (${info.primaries}); converted to sRGB, with colours outside it clipped.`);
   }
   if (info.rotation) notes.push(`The video carries a ${info.rotation} degree display rotation; it was screened as shown (${info.width} x ${info.height}).`);
   notes.push('Decoded by ffmpeg and treated as sRGB.');
@@ -145,6 +151,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
       capped,
     },
     status,
+    hdr,
     frames: decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status }),
   };
 }

@@ -222,6 +222,7 @@ export class FlashAnalyzer {
       fps: options.fps ?? 30,
       areaRule: options.areaRule ?? 'wcag',
       redBlackFloor: options.redBlackFloor ?? DEFAULT_RED_BLACK_FLOOR,
+      darkLimit: options.darkLimit ?? DARK_LIMIT,
       timeline: options.timeline ?? true,
       sampled: options.sampled ?? true,
       media: options.media,
@@ -294,6 +295,11 @@ export class FlashAnalyzer {
     return this.frame;
   }
 
+  /** Whether general flashes were over the rule so far. */
+  get generalFails(): boolean {
+    return this.general.segments.some((s) => s.level === 'fail');
+  }
+
   /** Per cell transition counts in the last second for the most recent frame (used by the reduced flash filter). */
   cellCounts(): { general: Uint8Array; red: Uint8Array; gridW: number; gridH: number; cellCssW: number; cellCssH: number } {
     return {
@@ -338,6 +344,7 @@ export class FlashAnalyzer {
     const red = this.red;
     const doRed = this.doRed;
     const floor = this.opts.redBlackFloor;
+    const darkLimit = this.opts.darkLimit;
     const lA = this.lAnchor;
     const lE = this.lExt;
     const lD = this.lDir;
@@ -400,7 +407,7 @@ export class FlashAnalyzer {
         if (lD[i] !== 0 && lC[i] === 0) {
           const span = lD[i] === 1 ? lE[i] - lA[i] : lA[i] - lE[i];
           const darker = lD[i] === 1 ? lA[i] : lE[i];
-          if (span >= GENERAL_DELTA && darker < DARK_LIMIT) {
+          if (span >= GENERAL_DELTA && darker < darkLimit) {
             lC[i] = 1;
             gen.push(i, f);
             gen.net[block] += lD[i];
@@ -894,7 +901,7 @@ export class FlashAnalyzer {
       grid: { width: this.gridW, height: this.gridH, cellCss: CELL_CSS },
       thresholds: {
         generalDelta: GENERAL_DELTA,
-        darkLimit: DARK_LIMIT,
+        darkLimit: this.opts.darkLimit,
         redRatio: RED_RATIO,
         redUvDelta: RED_UV_DELTA,
         redBlackFloor: this.opts.redBlackFloor,
