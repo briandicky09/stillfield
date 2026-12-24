@@ -67,6 +67,51 @@ test('the one second window is half open: transitions exactly 1 s apart are not 
   assert.equal(r.general.maxFlashesPerSecond, 3);
 });
 
+/** Black frames (128 x 96, shown at 1024 x 768) with white squares lit in turn, one every `step` frames, for a second and a half. */
+function inTurn(squares: [number, number, number, number][][], step: number, fps = 24, color = [255, 255, 255]): Report {
+  const a = new FlashAnalyzer({ width: 128, height: 96, format: 'rgb', displayWidth: 1024, displayHeight: 768, fps });
+  for (let i = 0; i < fps * 1.5; i++) {
+    const data = new Uint8Array(128 * 96 * 3);
+    if (i % step >= step / 2) {
+      for (const [x, y, w, h] of squares[Math.floor(i / step) % squares.length]) {
+        for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) data.set(color, (r * 128 + c) * 3);
+      }
+    }
+    a.push(data);
+  }
+  return a.finish();
+}
+
+test('flashes that change place inside one field are counted together', () => {
+  // Two halves of one 10 degree field (20 x 32 pixels, 160 x 256 CSS px each) flash in turn, 4 flashes a second in the
+  // field and 2 in each half; each half alone is 40,960 CSS px, over the limit of 21,824.
+  const halves: [number, number, number, number][][] = [[[40, 32, 20, 32]], [[60, 32, 20, 32]]];
+  const r = inTurn(halves, 6);
+  assert.equal(r.wcag231, 'fail');
+  assert.equal(r.general.maxFlashesPerSecond, 4);
+  assert.equal(r.worstWindows[0].peakArea, 40960);
+  const { region } = r.worstWindows[0];
+  assert.ok(region.x <= 320 && region.x + region.width >= 640, JSON.stringify(region));
+  const red = inTurn(halves, 6, 24, [255, 0, 0]);
+  assert.equal(red.red.maxFlashesPerSecond, 4);
+  // 3 flashes a second in the field are allowed
+  assert.equal(inTurn(halves, 8).wcag231, 'pass');
+  // each square under the limit (16 x 16 pixels, 16,384 CSS px): every single flash is small enough
+  assert.equal(inTurn([[[40, 32, 16, 16]], [[60, 32, 16, 16]]], 6).wcag231, 'pass');
+  // corners of the screen: 2 flashes a second in any one field
+  assert.equal(inTurn([[[0, 0, 20, 32]], [[108, 64, 20, 32]]], 6).wcag231, 'pass');
+});
+
+test('something bright that moves without flashing is not a flash of the field', () => {
+  const a = new FlashAnalyzer({ width: 128, height: 96, format: 'rgb', displayWidth: 1024, displayHeight: 768, fps: 24 });
+  for (let i = 0; i < 36; i++) {
+    const data = new Uint8Array(128 * 96 * 3);
+    for (let y = 32; y < 64; y++) data.fill(255, (y * 128 + i * 3) * 3, (y * 128 + i * 3 + 20) * 3);
+    a.push(data);
+  }
+  assert.ok(a.finish().general.maxFlashesPerSecond <= 1);
+});
+
 test('variable frame rate timestamps are used, not frame indices', () => {
   // the same 8 toggles, once squeezed into 0.8 s and once spread over 2.4 s
   const lv = [0, 255, 0, 255, 0, 255, 0, 255, 0];

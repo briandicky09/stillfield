@@ -144,7 +144,12 @@ blinking detail does not trigger it.
    CSS px field rounded up to whole blocks (344 x 256 CSS px at 1:1, never smaller than the field, so the search
    is slightly conservative), placed at 4 CSS px steps; in `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
    "the flashes of a region at least as big as the limit".
-6. **Verdict.**
+6. **Flashes that change place.** Four flashes in one second that each light another part of the same field are four
+   flashes of that field, though no cell makes more than one. So each window is also counted as a whole: it makes a
+   transition when the area in it that goes up in one frame, less the area that goes down (or the other way round), is
+   over the limit, and its last transition went the other way. Taking the difference leaves out things that only
+   move. The field rate is the higher of this count and that of step 5.
+7. **Verdict.**
    - `fail`, general: field rate for luminance >= 7 transitions (more than 3 flashes) at any time.
    - `fail`, red: same for red transitions.
    - `warn`, at the limit: field rate exactly 6 (3 flashes in a second). WCAG allows it; capture timing can push it
@@ -165,11 +170,13 @@ blinking detail does not trigger it.
    screened". The CLI exits 2 (could not run) when the file could not be read in full and no failure was found in
    the part read; the Action counts that file as an error.
 
-**Concurrency.** Cells only count toward the area while each one is itself over the rate in the same one second
-window. Two regions flashing in counter phase each count (each region flashes; together they are the "combined
+**Concurrency.** In step 5, cells only count toward the area while each one is itself over the rate in the same one
+second window. Two regions flashing in counter phase each count (each region flashes; together they are the "combined
 area"). Flash Check does the same; IRIS's whole frame mean cannot see counter phase flashing at all.
 
 **Known limits** (also in the README):
+- A flash that changes place and also builds up over several frames is not seen by step 6, which looks at the change
+  of one frame.
 - Fast motion of high contrast detail (fast scrolling text, a pan across a fence) changes each cell's luminance
   even though the scene is not "flashing" as a whole. Stillfield can count that as flashing. Harding style
   analysers that use region mean luminance count less of it.

@@ -135,6 +135,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    move of more than 0.2 to or from a saturated red (R/(R+G+B) of 0.8 or more, linear). A flash is two transitions.
 3. A cell with 7 or more transitions in a one second window (more than 3 flashes) is flashing too fast. On every
    frame a summed area table finds the 341 x 256 CSS px window holding the most such area. Over 21,824 CSS px fails.
+   Flashes that change place inside such a window are counted together.
 4. Warnings, kept apart from the WCAG result: exactly 3 flashes a second, 80% to 100% of the area limit, and 2 or
    more flashes a second sustained for 4 s within 5 s (EA IRIS's "extended failure", ITU-R BT.1702's five second
    note).
