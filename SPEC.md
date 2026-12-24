@@ -215,7 +215,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   exactly at a fragment boundary cannot be told from a complete shorter file.
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
   pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
-  a graphic control block holds for one image; disposal 4 is read as 3). A frame whose picture data stops early
+  a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the colour table is
+  black; the picture is at least as large as its first frame). A frame whose picture data stops early
   gives an `incomplete` warning when a report can be built; some cut files end as an input error with exit code 2
   instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
