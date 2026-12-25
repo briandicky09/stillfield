@@ -50,7 +50,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   if (a.frames === 0) throw new Error(`no frames could be read from ${input}`);
   for (const r of coverageReasons(src, a.frames, last)) a.addReason(r);
   for (const r of src.reasons ?? []) a.addReason(r);
-  const end = src.status?.lastEnd ?? undefined;
+  const end = src.status?.lastEnd ?? src.endTime;
   if (bright?.generalFails && !a.generalFails) {
     const w = bright.finish(end).worstWindows[0];
     a.addReason({
