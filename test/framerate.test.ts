@@ -125,3 +125,23 @@ test('Matroska block times count when TrackType comes before TrackNumber', async
   const rate = await detectFrameRate(file);
   assert.ok(rate && rate.maxFps > 60, JSON.stringify(rate));
 });
+
+test('reordered MP4 frames use presentation intervals for the sampling warning', async () => {
+  const base = make('rate-reorder-base.mp4', '25', [
+    '-c:v', 'libx264', '-x264-params', 'bframes=2:b-adapt=0', '-video_track_timescale', '1000',
+  ]);
+  // Leave the decode clock alone. Delay every other picture in the first
+  // second by 30 ms, so it shows for only 10 ms before the next picture.
+  const file = join(OUT, 'rate-reorder.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', base, '-c', 'copy',
+    '-bsf:v', "setts=pts='PTS+30*lt(PTS,1000)*mod(PTS/40,2)'", '-video_track_timescale', '1000', file],
+    { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const packets = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'packet=pts', '-of', 'json', file], { encoding: 'utf8' });
+  const pts: number[] = JSON.parse(packets.stdout).packets.map((p: { pts: number }) => p.pts);
+  assert.ok(pts.some((t, i) => t < pts[i - 1]));
+  assert.deepEqual(pts.sort((a, b) => a - b).slice(0, 7), [0, 70, 80, 150, 160, 230, 240]);
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.equal(rate?.fps, 25);
+  assert.equal(rate?.maxFps, 100);
+});

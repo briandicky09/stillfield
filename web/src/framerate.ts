@@ -1,4 +1,4 @@
-// Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts sample durations) and
+// Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts durations and ctts offsets) and
 // WebM or Matroska (the video track's DefaultDuration, and the times of its blocks). Returns null when the file does not say (fragmented MP4,
 // WebM from MediaRecorder, other containers); the page then warns that frames may have been missed.
 
@@ -101,6 +101,48 @@ function pace(entries: { count: number; delta: number }[], second: number): { ty
   return { typical, fastest };
 }
 
+/** Decode order can differ from display order. Adjacent presentation times give the actual holds. */
+function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: number; delta: number }[], frames: number) {
+  // A single run can claim billions of frames. Fall back to the unknown-rate warning before expanding it.
+  if (frames > 1_000_000 || ctts.start + 8 > ctts.end || b[ctts.start] > 1) return null;
+  const runs = u32(b, ctts.start + 4);
+  if (ctts.start + 8 + runs * 8 > ctts.end) return null;
+  const pts = new Float64Array(frames);
+  let dts = 0, index = 0, run = 0, left = 0, offset = 0;
+  let latest = -Infinity, finalHold = 0;
+  for (const { count, delta } of entries) {
+    for (let i = 0; i < count; i++) {
+      if (!left) {
+        if (run >= runs) return null;
+        const pos = ctts.start + 8 + run++ * 8;
+        left = u32(b, pos);
+        if (!left) return null;
+        offset = u32(b, pos + 4);
+        if (b[ctts.start] === 1) offset |= 0; // signed offsets in version 1
+      }
+      const time = dts + offset;
+      pts[index++] = time;
+      if (time > latest) {
+        latest = time;
+        finalHold = delta;
+      }
+      dts += delta;
+      left--;
+    }
+  }
+  if (left || run !== runs) return null;
+  pts.sort();
+  const shown: typeof entries = [];
+  for (let i = 0; i < frames; i++) {
+    const delta = i + 1 < frames ? pts[i + 1] - pts[i] : finalHold;
+    if (!delta) return null;
+    const last = shown[shown.length - 1];
+    if (last?.delta === delta) last.count++;
+    else shown.push({ count: 1, delta });
+  }
+  return shown;
+}
+
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
 export function mp4Rate(moov: Uint8Array): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
@@ -133,7 +175,10 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
       }
     }
     if (!frames) return null; // fragmented MP4: the sample table lives in the fragments
-    const { typical, fastest } = pace(entries, timescale);
+    const ctts = child(moov, stbl!, 'ctts');
+    const shown = ctts ? presentationDurations(moov, ctts, entries, frames) : entries;
+    if (!shown) return null;
+    const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
     return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
   }
