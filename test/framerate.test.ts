@@ -104,3 +104,24 @@ test('fragmented MP4 with samples in the movie box still has unknown frame rate'
   ]);
   assert.equal(await detectFrameRate(await openAsBlob(file)), null);
 });
+
+test('three brief frames count even with other short frames between them', () => {
+  // A 25 fps clip with four 10 ms flashes. The 25 ms frames are also under
+  // two thirds of the median but should not hide the faster flashes.
+  const rate = mp4Rate(movie([...Array(32).fill(40), ...Array(4).fill([10, 40, 25, 40]).flat()]))!;
+  assert.equal(rate.fps, 25);
+  assert.equal(rate.maxFps, 100);
+});
+
+test('Matroska block times count when TrackType comes before TrackNumber', async () => {
+  const header = timedRgbHeader(2, 2, 1 / 25);
+  const offset = header.indexOf(Buffer.from('d7810173c58101838101', 'hex'));
+  assert.ok(offset >= 0);
+  header.set(Buffer.from('83810173c58101d78101', 'hex'), offset);
+  const times = [0, 40, 80, 90, 100, 110, 120, 160, 200];
+  const file = new Blob([header, ...times.map((ms, i) => Buffer.concat([
+    timedRgbFrameHeader(12, ms * 1000, ((times[i + 1] ?? 240) - ms) * 1000), Buffer.alloc(12),
+  ]))]);
+  const rate = await detectFrameRate(file);
+  assert.ok(rate && rate.maxFps > 60, JSON.stringify(rate));
+});

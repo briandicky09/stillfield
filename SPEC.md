@@ -146,7 +146,8 @@ blinking detail does not trigger it.
 5. **Area.** On every frame, for each count level k, the cells with count >= k are summed into 4 x 4 CSS px blocks
    (2 x 2 cells) and a summed area table finds the window holding the most such area. The window is the 341 x 256
    CSS px field rounded up to whole blocks (344 x 256 CSS px at 1:1, never smaller than the field, so the search
-   is slightly conservative), placed at 4 CSS px steps; in `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
+   is slightly conservative), placed at 4 CSS px steps. When a position between blocks could change the field rate
+   or the area at 7 transitions, the search also checks every cell position (2 CSS px steps). In `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
    "the flashes of a region at least as big as the limit".
 6. **Flashes that change place, warning only.** WCAG does not say whether flashes in different places of one field
    count together: w3c/wcag discussion 5189 asks that question and is unanswered, while Jordan (2025) says a proper

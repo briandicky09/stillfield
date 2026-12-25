@@ -558,7 +558,7 @@ export class FlashAnalyzer {
   }
 
   /** Largest window area of cells with count >= level; fills `best` with its block position. */
-  private windowMax(best: { x: number; y: number }): number {
+  private windowMax(best: { x: number; y: number }, counts: Uint8Array, level: number, total: number): number {
     this.sumBlocks(this.cum);
     let max = -1;
     for (let y = 0; y + this.winBH <= this.bH; y++) {
@@ -571,7 +571,32 @@ export class FlashAnalyzer {
         }
       }
     }
-    return Math.max(0, max) * this.cellArea;
+    // A field starting between block rows or columns can include both
+    // edges of a flash that no block-aligned field contains. Refine at
+    // cell spacing when that can change the rate or the reported area.
+    const width = Math.min(this.gridW, this.winBW * BLOCK_CELLS);
+    const height = Math.min(this.gridH, this.winBH * BLOCK_CELLS);
+    // Shifting by one cell adds at most one row and one column.
+    const couldCross = max * this.cellArea <= this.areaLimit && (max + width + height) * this.cellArea > this.areaLimit;
+    if (max < total && max < width * height && (level === FAIL_TRANSITIONS || couldCross)) {
+      const columns = new Int32Array(this.gridW);
+      for (let y = 0; y < this.gridH; y++) {
+        let sum = 0;
+        for (let x = 0; x < this.gridW; x++) {
+          if (counts[y * this.gridW + x] >= level) columns[x]++;
+          if (y >= height && counts[(y - height) * this.gridW + x] >= level) columns[x]--;
+          if (y + 1 < height) continue;
+          sum += columns[x];
+          if (x >= width) sum -= columns[x - width];
+          if (x + 1 >= width && sum > max) {
+            max = sum;
+            best.x = (x + 1 - width) / BLOCK_CELLS;
+            best.y = (y + 1 - height) / BLOCK_CELLS;
+          }
+        }
+      }
+    }
+    return max * this.cellArea;
   }
 
   /**
@@ -636,7 +661,7 @@ export class FlashAnalyzer {
       const needArea7 = k === FAIL_TRANSITIONS;
       const canExceed = total * this.cellArea > limit;
       if ((rate === 0 && canExceed) || needArea7) {
-        const area = total > 0 ? this.windowMax(pos) : 0;
+        const area = total > 0 ? this.windowMax(pos, ch.count, k, total) : 0;
         const rect = this.blockRect(pos.x, pos.y);
         if (k === FAIL_TRANSITIONS) {
           area7 = area;

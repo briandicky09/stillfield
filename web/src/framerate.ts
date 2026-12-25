@@ -77,8 +77,26 @@ function pace(entries: { count: number; delta: number }[], second: number): { ty
     if (e.delta < typical * 0.67) for (let i = 0; i < Math.min(e.count, 3); i++) short.push({ t: t + i * e.delta, delta: e.delta });
     t += e.count * e.delta;
   }
-  for (let i = 0; i + 3 <= short.length; i++) {
-    if (short[i + 2].t - short[i].t <= second) fastest = Math.min(fastest, Math.max(short[i].delta, short[i + 1].delta, short[i + 2].delta));
+  // A slower short frame can sit between two faster ones. Find the smallest
+  // duration cap that leaves three qualifying frames in any one second.
+  if (short.length >= 3) {
+    const hasThree = (cap: number): boolean => {
+      let first = -Infinity, secondLast = -Infinity;
+      for (const frame of short) {
+        if (frame.delta > cap) continue;
+        if (frame.t - first <= second) return true;
+        first = secondLast;
+        secondLast = frame.t;
+      }
+      return false;
+    };
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (hasThree(sorted[mid].delta)) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo < sorted.length) fastest = Math.min(fastest, sorted[lo].delta);
   }
   return { typical, fastest };
 }
@@ -206,6 +224,7 @@ async function webmFastest(blob: Blob): Promise<number> {
   let scale = 1e6; // nanoseconds in a tick
   let cluster = 0;
   let number = 0;
+  let isVideo = false;
   let video = -1;
   const times: number[] = [];
   for (let p = 0; p < blob.size; ) {
@@ -222,9 +241,15 @@ async function webmFastest(blob: Blob): Promise<number> {
     if (size.value <= 8) for (let i = 0; i < size.value; i++) v = v * 256 + buf[start + i];
     if (id.value === TIMESTAMP_SCALE) scale = v;
     else if (id.value === CLUSTER_TIME) cluster = v;
-    else if (id.value === TRACK_NUMBER) number = v;
-    else if (id.value === TRACK_TYPE && v === 1 && video < 0) video = number;
-    else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+    else if (id.value === TRACK_ENTRY) {
+      number = 0;
+      isVideo = false;
+    } else if (id.value === TRACK_NUMBER || id.value === TRACK_TYPE) {
+      // Either field can come first within a TrackEntry.
+      if (id.value === TRACK_NUMBER) number = v;
+      else isVideo = v === 1;
+      if (isVideo && number && video < 0) video = number;
+    } else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
       const track = vint(buf, start, false);
       if (track && track.value === video) times.push(cluster + (((buf[start + track.len] << 24) | (buf[start + track.len + 1] << 16)) >> 16));
     }
