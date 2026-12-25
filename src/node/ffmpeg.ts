@@ -76,6 +76,8 @@ export interface Probe {
   videoTrackId?: number;
   /** Codec of the first audio stream ('' when there is none). */
   audioCodec: string;
+  /** Audio codecs in the order mapped by ffmpeg's 1:a selector. */
+  audioCodecs?: string[];
   /** Display rotation in degrees from the stream's display matrix (ffmpeg applies it when decoding). */
   rotation: number;
 }
@@ -114,8 +116,9 @@ export function probe(file: string): Probe {
   const quarter = Math.abs(Math.round(rotation / 90)) % 2 === 1;
   const pixelAspect = ratio(String(v.sample_aspect_ratio ?? '').replace(':', '/')) || 1;
   const shownWidth = Math.max(1, Math.round(v.width * pixelAspect));
-  const audio = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'audio');
-  const hasAudio = !!audio;
+  const audioCodecs = (j.streams || []).filter((s: { codec_type: string }) => s.codec_type === 'audio')
+    .map((s: { codec_name?: string }) => s.codec_name ?? '');
+  const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
   const videoStartTime = Number(v.start_time) || 0;
   // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
@@ -163,7 +166,8 @@ export function probe(file: string): Probe {
     streamIndex: v.index ?? 0,
     videoStreams: pool.length,
     videoTrackId,
-    audioCodec: audio?.codec_name || '',
+    audioCodec: audioCodecs[0] ?? '',
+    audioCodecs,
   };
 }
 
@@ -383,7 +387,7 @@ export function encodeVideo(
   width: number,
   height: number,
   fps: number,
-  opts: { audioFrom?: string; audioCodec?: string; loop?: number } = {},
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; loop?: number } = {},
 ): Encoder {
   requireFfmpeg();
   const gif = out.toLowerCase().endsWith('.gif');
@@ -399,14 +403,19 @@ export function encodeVideo(
 
 function videoOutputArgs(
   out: string,
-  opts: { audioFrom?: string; audioCodec?: string; audioOffset?: number; timed?: boolean },
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; audioOffset?: number; timed?: boolean },
 ): string[] {
   const args: string[] = [];
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
   if (opts.audioFrom) {
-    const copy = MP4_AUDIO.has(opts.audioCodec ?? '');
     if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
-    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?', ...(copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k']));
+    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?');
+    const codecs = opts.audioCodecs ?? [opts.audioCodec ?? ''];
+    for (const [i, codec] of codecs.entries()) {
+      const stream = opts.audioCodecs ? `:a:${i}` : ':a';
+      if (MP4_AUDIO.has(codec)) args.push(`-c${stream}`, 'copy');
+      else args.push(`-c${stream}`, 'aac', `-b${stream}`, '192k');
+    }
   }
   const x264 = spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264');
   if (x264) args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '16');
@@ -453,6 +462,7 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
   const encoder = startEncoder([...args, ...videoOutputArgs(out, {
     audioFrom: info.hasAudio ? input : undefined,
     audioCodec: info.audioCodec,
+    audioCodecs: info.audioCodecs,
     audioOffset: -(info.startTime ?? 0),
     timed: true,
   })], out);

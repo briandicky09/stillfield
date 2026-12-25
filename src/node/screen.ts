@@ -233,6 +233,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     encodeVideo(out, w, h, Math.round(info.fps * 1000) / 1000, {
       audioFrom: info.hasAudio ? input : undefined,
       audioCodec: info.audioCodec,
+      audioCodecs: info.audioCodecs,
     });
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   let finalDuration: number;
