@@ -297,3 +297,15 @@ test('a flashing GIF replacing a symlink is changed media', async () => {
   assert.equal(r.code, 1, r.summary);
   assert.match(r.stdout, /FAIL banner\.gif/);
 });
+
+test('a SARIF destination cannot replace screened media', async () => {
+  const dir = join(OUT, 'action-report-collision');
+  mkdirSync(dir, { recursive: true });
+  const bytes = readFileSync(await writeClip('pass-full-2hz', '.gif'));
+  const file = join(dir, 'banner.gif');
+  writeFileSync(file, bytes);
+  const r = runAction(dir, { INPUT_PATHS: 'banner.gif', INPUT_SARIF: file });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /overwrite/);
+  assert.deepEqual(readFileSync(file), bytes);
+});

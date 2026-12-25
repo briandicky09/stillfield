@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { extname } from 'node:path';
 import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
-import { screen, toSarif } from './node/screen.ts';
+import { sameFile, screen, toSarif } from './node/screen.ts';
 import { parseDisplay } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
@@ -92,6 +92,7 @@ async function main(): Promise<number> {
   if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
   const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts);
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
+  if (files.some((file) => sameFile(file, sarifPath))) throw new Error(`refusing to overwrite an input with ${sarifPath}`);
   const reports: Report[] = [];
   const rows: string[] = [];
   let errors = 0;
