@@ -2,7 +2,7 @@
 
 [![A frame from the Stillfield launch film: the web page's Fail verdict, 5.5 flashes a second and 404% of the area limit, above the flash rate chart. Select to watch the film.](docs/launch/poster.jpg)](https://github.com/draarivpatel-ui/stillfield/releases/download/v0.1.0/stillfield-launch-film-1920x1080.mp4)
 
-[Watch the launch film](https://github.com/draarivpatel-ui/stillfield/releases/download/v0.1.0/stillfield-launch-film-1920x1080.mp4) (43 s, 1920 x 1080, MP4) · [Try it in your browser](https://aariv.xyz/stillfield/) · [Release v0.1.0](https://github.com/draarivpatel-ui/stillfield/releases/tag/v0.1.0)
+[Watch the launch film](https://github.com/draarivpatel-ui/stillfield/releases/download/v0.1.0/stillfield-launch-film-1920x1080.mp4) (43 s, 1920 x 1080, MP4) · [Try it in your browser](https://aariv.xyz/stillfield/) · [Latest release](https://github.com/draarivpatel-ui/stillfield/releases/latest)
 
 ![The Stillfield web page showing a failing result: the verdict, a flash rate chart, the worst window, a map of the 10 degree field and the reduced flash filter's before and after. The clip is synthetic and shown only as still frames.](docs/screenshots/report-desktop.png)
 
@@ -34,7 +34,7 @@ Stillfield is not on npm. Install it from a clone:
 git clone https://github.com/draarivpatel-ui/stillfield.git
 cd stillfield
 npm install
-node src/cli.ts clip.mp4               # Node runs the TypeScript sources directly
+node src/cli.ts clip.mp4               # your own video or GIF; Node runs the TypeScript sources directly
 npm run build && npm link              # optional: a `stillfield` command from dist/
 npx playwright-core install chromium   # only for screening web pages
 ```
@@ -68,15 +68,16 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | --- | --- |
 | `--display WxH` | Size the content is shown at, exactly W x H CSS px. Default: video full screen at the 1024 x 768 reference, GIFs and images at their own size, pages 1024 x 768. Also `native`, `fullscreen`. |
 | `--area wcag` | 25% of any 341 x 256 CSS px field (default, the normative reading). `understanding`: 87,296 CSS px. `frame`: 25% of the frame (broadcast and IRIS). |
-| `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` takes one input and never the input itself (not by another spelling or link either). |
+| `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
 | `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent pixels in GIF, PNG and video, near black floor for the red test. |
 | `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line output; plain text. |
 
 Exit codes: 0 no failure found, 1 a failure (or a warning with `--strict`), 2 could not run, or could not read the
-whole file (truncated or damaged) and found no failure in the part it read. Reports carry `complete: false` and a
-warning whenever part of the content was not screened.
+whole file (truncated or damaged) and found no failure in the part it read. With `--fix` the code is about the input,
+so it stays 1 when the input fails, even if the written file passes. Reports carry `complete: false` and a warning
+whenever part of the content was not screened.
 
 ### GitHub Action
 
@@ -117,10 +118,16 @@ the command line.
 
 ### Library
 
+Add it to a project from GitHub. This builds it as well, so it takes a minute or two.
+
+```sh
+npm install github:draarivpatel-ui/stillfield
+```
+
 ```ts
 import { FlashAnalyzer } from 'stillfield/core'; // no Node APIs: works in browsers and workers
 const a = new FlashAnalyzer({ width, height, format: 'rgba', displayWidth: 1024, displayHeight: 768 });
-for (const frame of frames) a.push(frame.data, frame.time);
+for (const frame of frames) a.push(frame.data, frame.time); // width * height * 4 bytes, and the time in seconds
 const report = a.finish(); // verdict, wcag231, reasons, worstWindows, perSecond, timeline
 ```
 
@@ -147,10 +154,11 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 
 ### Proof
 
-- `npm test` runs about 190 tests (unit, end to end, browser): colour maths against hand computed values, 23 synthetic
-  clips, 21 with known answers and 2 for characterisation (full screen 2 and 4 flashes a second, small area,
-  saturated red at constant luminance, red starting from an in between pink, smooth red fades, slow fades, smooth
-  multi frame fades, borderlines at exactly 3 a second and at 85% and 117% of the area limit, counter phase flashing,
+- `npm test` runs about 190 tests (unit, end to end, browser). It takes several minutes and needs ffmpeg and the
+  Chromium build from the install step; `npm run test:unit` needs neither. They cover colour maths against hand
+  computed values, 23 synthetic clips, 21 with known answers and 2 for characterisation (full screen 2 and 4 flashes
+  a second, small area, saturated red at constant luminance, red starting from an in between pink, smooth red fades,
+  slow fades, smooth multi frame fades, borderlines at exactly 3 a second and at 85% and 117% of the area limit, counter phase flashing,
   dark chroma noise, film grain, a single cut, sustained 2.5 a second), the same clips through real H.264 yuv420p and
   GIF files, a rotated phone video, `--fix` on video and GIF, page mode with CSS animation, `requestAnimationFrame`,
   `setInterval` and `<video>`, the MCP server through the official SDK client, the Action, and the web page.

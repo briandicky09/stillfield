@@ -34,7 +34,8 @@ function twoColours(name: string, a: Triple, b: Triple, tags: { matrix: string; 
   };
   const [fa, fb] = [frame(a), frame(b)];
   ff(['-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', `${w}x${h}`, '-r', String(FPS), '-i', 'pipe:0',
-    '-vf', `scale=out_color_matrix=${tags.matrix}:out_range=tv,format=yuv444p10le,setparams=range=tv:colorspace=${tags.matrix}:color_primaries=${tags.primaries}:color_trc=${tags.transfer}`,
+    // ffmpeg before version 8 knows this matrix as bt2020 in `scale`, and as bt2020nc everywhere else.
+    '-vf', `scale=out_color_matrix=${tags.matrix.replace('bt2020nc', 'bt2020')}:out_range=tv,format=yuv444p10le,setparams=range=tv:colorspace=${tags.matrix}:color_primaries=${tags.primaries}:color_trc=${tags.transfer}`,
     '-c:v', 'ffv1', '-colorspace', tags.matrix, '-color_primaries', tags.primaries, '-color_trc', tags.transfer, file],
   Buffer.concat(Array.from({ length: 2 * FPS }, (_, i) => (i % 6 < 3 ? fa : fb))));
   return file;
