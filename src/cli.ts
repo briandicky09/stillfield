@@ -177,7 +177,7 @@ async function main(argv: string[]): Promise<number> {
                   'Have it reviewed before use, frame by frame or by someone who is not photosensitive; this is not a certification.',
           );
         }
-        reports.push(res.after);
+        reports.push(res.before, res.after);
       } else {
         report = await screen(input, opts);
         reports.push(report);

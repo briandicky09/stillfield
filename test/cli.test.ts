@@ -241,3 +241,14 @@ test('a report cannot overwrite a file URL input even when --fix rejects it', ()
   assert.equal(readFileSync(page, 'utf8'), '<p>original</p>');
   assert.match(r.stderr, /overwrite/);
 });
+
+test('SARIF keeps the failing input when --fix produces a passing GIF', async () => {
+  const file = await writeClip('fail-full-4hz', '.gif');
+  const out = join(OUT, 'sarif-fixed.gif');
+  const r = runCli([file, '--fix', '--fix-out', out, '--sarif', '-']);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stderr, /FAIL/);
+  assert.match(r.stderr, /PASS/);
+  const results = JSON.parse(r.stdout).runs[0].results;
+  assert.ok(results.some((x: any) => x.level === 'error' && x.locations[0].physicalLocation.artifactLocation.uri.endsWith('fail-full-4hz.gif')));
+});
