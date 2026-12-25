@@ -25,6 +25,21 @@ function fetchCommit(sha: string): void {
   if (r.status !== 0) throw new Error(`The commit before this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
 }
 
+/** The first parent of a pushed commit, or the empty tree when it has none. */
+function parentOf(sha: string): string {
+  const raw = () => spawnSync('git', ['cat-file', 'commit', sha], { encoding: 'utf8' });
+  const has = (rev: string) => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`]).status === 0;
+  let commit = raw();
+  let parent = /^parent (\w+)$/m.exec(commit.stdout)?.[1];
+  if (commit.status !== 0 || (parent && !has(parent))) {
+    const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=2', 'origin', sha], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`The first commit of this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
+    commit = raw();
+    parent = /^parent (\w+)$/m.exec(commit.stdout)?.[1];
+  }
+  return parent ?? spawnSync('git', ['hash-object', '-t', 'tree', '--stdin'], { input: '', encoding: 'utf8' }).stdout.trim();
+}
+
 /** Media files changed by this pull request or push. */
 export function changedFiles(exts: Set<string>): string[] {
   let files: string[] = [];
@@ -36,14 +51,10 @@ export function changedFiles(exts: Set<string>): string[] {
   } else if (payload.before && !/^0+$/.test(payload.before)) {
     fetchCommit(payload.before);
     files = gitDiff([payload.before, payload.after ?? 'HEAD']);
-  } else if (payload.before && /^0+$/.test(payload.before) && Array.isArray(payload.commits)) {
-    // A new branch has no before commit to diff. The event lists the paths in every pushed commit, not just HEAD's.
-    const pushed: string[] = payload.commits.flatMap((c: { added?: string[]; modified?: string[] }) => [
-      ...(c.added ?? []),
-      ...(c.modified ?? []),
-    ]);
-    // A tag, or a branch without new commits, lists none. The last commit is screened then, as before.
-    files = pushed.length ? [...new Set(pushed)] : gitDiff(['HEAD^1', 'HEAD']);
+  } else if (payload.commits?.length) {
+    // A new branch has no commit before the push, so everything since the parent of its first new commit counts.
+    // A tag, or a branch without new commits, lists none: its last commit is screened below.
+    files = gitDiff([parentOf(payload.commits[0].id), 'HEAD']);
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);
   }

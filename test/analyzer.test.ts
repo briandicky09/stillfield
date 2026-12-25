@@ -366,3 +366,83 @@ test('exactly three opposing red flashes a second stays at the limit', () => {
   assert.equal(r.wcag231, 'pass');
   assert.ok(r.reasons.some((x) => x.code === 'red-at-limit' && x.level === 'warn'));
 });
+
+test('a short step between two reds or two other colours does not hide the change around it', () => {
+  // Each step is under 0.2 in u'v', so only a colour seen earlier in the same second is far enough away.
+  const RED = [255, 0, 0];
+  const GREY = [127, 127, 127];
+  const LIGHT = [255, 100, 100]; // just under the saturated red ratio
+  const PALE = [255, 89, 89]; // just over it
+  const cycles: [number, number[][], number][] = [
+    [24, [RED, LIGHT, PALE, GREY, PALE, LIGHT], 4],
+    [24, [RED, LIGHT, PALE, GREY, GREY, RED], 4],
+    [24, [GREY, PALE, LIGHT, RED, RED, GREY], 4],
+    [32, [GREY, [255, 150, 150], PALE, LIGHT, RED, LIGHT, PALE, [255, 150, 150]], 4],
+  ];
+  for (const [fps, cycle, flashes] of cycles) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 200, displayHeight: 200, fps });
+    for (let i = 0; i < fps * 2; i++) a.push(cycle[i % cycle.length], i / fps);
+    const r = a.finish();
+    assert.equal(r.red.maxFlashesPerSecond, flashes, JSON.stringify(cycle));
+    assert.equal(r.wcag231, 'fail');
+  }
+});
+
+/** Counts red transitions of one pixel with every state kept, straight from SPEC.md section 5 step 3. */
+function slowRedCount(frames: number[][], fps: number): number {
+  const lin = (v: number) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+  const times: number[] = [];
+  let reds: number[][] = [];
+  let others: number[][] = [];
+  let side = 0;
+  let most = 0;
+  frames.forEach((c, i) => {
+    const t = i / fps;
+    while (times.length && times[0] <= t - 1 + 1e-6) times.shift();
+    if (!times.length) side = 0;
+    const [r, g, b] = c.map(lin);
+    const X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
+    const Y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b;
+    const Z = 0.0193339 * r + 0.119192 * g + 0.9503041 * b;
+    const d = X + 15 * Y + 3 * Z;
+    const uv = [(4 * X) / d, (9 * Y) / d];
+    const red = r / (r + g + b) >= 0.8;
+    const now = red ? 1 : 2;
+    const far = (red ? others : reds).some((p) => Math.hypot(p[0] - uv[0], p[1] - uv[1]) > 0.2);
+    if (far && side !== now) {
+      side = now;
+      reds = [];
+      others = [];
+      times.push(t);
+      most = Math.max(most, times.length);
+    }
+    (red ? reds : others).push(uv);
+  });
+  return most;
+}
+
+test('the red tracker counts what a tracker that keeps every state counts', () => {
+  let seed = 7;
+  const next = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed >>> 8) % n;
+  };
+  const palette = [
+    [255, 0, 0], [255, 100, 100], [255, 89, 89], [255, 150, 150], [127, 127, 127], [255, 0, 120], [225, 0, 255],
+    [220, 110, 0], [200, 30, 40], [255, 255, 255], [90, 0, 0], [0, 80, 200],
+  ];
+  const wrong: string[] = [];
+  for (let n = 0; n < 600; n++) {
+    const fps = [24, 30, 60][next(3)];
+    const colour = () => (n % 2 ? palette[next(palette.length)] : [40 + next(216), next(256), next(256)]);
+    const cycle = Array.from({ length: 2 + next(7) }, colour);
+    const frames = Array.from({ length: fps * 2 }, (_, i) => cycle[i % cycle.length]);
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 4, displayHeight: 4, fps, areaRule: 'frame' });
+    frames.forEach((c, i) => a.push(c, i / fps));
+    const got = a.finish().red.maxFlashesPerSecond;
+    // The history of a cell is limited, so high rates are reported as minimums.
+    const want = slowRedCount(frames, fps) / 2;
+    if (want <= 5 ? got !== want : got < 4) wrong.push(`${fps} fps, ${JSON.stringify(cycle)}: ${got}, not ${want}`);
+  }
+  assert.deepEqual(wrong, []);
+});

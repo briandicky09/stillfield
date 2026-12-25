@@ -204,49 +204,47 @@ test('a push of several commits screens all of them from a checkout with fetch-d
   assert.equal(r.code, 1);
 });
 
-test('a new branch push screens media from every commit, not only the last one', async () => {
+test('a new branch screens media from every commit in a checkout with fetch-depth 2', async () => {
   const dir = join(OUT, 'action-new-branch');
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  const g = (...a: string[]) => {
-    const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+  const origin = join(dir, 'origin');
+  mkdirSync(origin, { recursive: true });
+  const g = (cwd: string, ...a: string[]) => {
+    const r = spawnSync('git', a, { cwd, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
-  g('init', '-q');
-  g('config', 'user.email', 'test@example.invalid');
-  g('config', 'user.name', 'test');
-  writeFileSync(join(dir, 'base.txt'), 'base');
-  g('add', '.');
-  g('commit', '-qm', 'base');
-  copyFileSync(await writeClip('fail-full-4hz', '.gif'), join(dir, 'first.gif'));
-  g('add', '.');
-  g('commit', '-qm', 'add failing media');
-  const first = g('rev-parse', 'HEAD');
-  writeFileSync(join(dir, 'second.txt'), 'not media');
-  g('add', '.');
-  g('commit', '-qm', 'add text');
-  const after = g('rev-parse', 'HEAD');
-  const event = join(dir, 'event.json');
-  writeFileSync(event, JSON.stringify({
-    before: '0000000000000000000000000000000000000000',
-    after,
-    commits: [
-      { id: first, added: ['first.gif'], modified: [], removed: [] },
-      { id: after, added: ['second.txt'], modified: [], removed: [] },
-    ],
-  }));
-  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
-  assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(r.stdout, /FAIL first\.gif/);
-  assert.doesNotMatch(r.stdout, /PASS first\.gif/);
-
-  // A new tag lists no commits, so its last commit is screened.
-  g('reset', '-q', '--hard', first);
-  writeFileSync(event, JSON.stringify({ before: '0'.repeat(40), after: first, commits: [] }));
-  const tag = runAction(dir, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
-  assert.equal(tag.code, 1, tag.stdout + tag.stderr);
-  assert.match(tag.stdout, /FAIL first\.gif/);
+  g(origin, 'init', '-q');
+  g(origin, 'config', 'user.email', 'test@example.invalid');
+  g(origin, 'config', 'user.name', 'test');
+  g(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const commit = async (file: string, clip: string | null) => {
+    if (clip) copyFileSync(await writeClip(clip, '.gif'), join(origin, file));
+    else writeFileSync(join(origin, file), file);
+    g(origin, 'add', '.');
+    g(origin, 'commit', '-qm', file);
+    return g(origin, 'rev-parse', 'HEAD');
+  };
+  const old = await commit('old.gif', 'fail-red-4hz');
+  const ids = [await commit('first.gif', 'fail-red-4hz'), await commit('second.txt', null), await commit('third.txt', null)];
+  // The event in a workflow names the commits, but not their files.
+  const push = (name: string, commits: string[]) => {
+    const checkout = join(dir, name);
+    g(dir, 'clone', '-q', '--depth', '2', `file://${origin}`, checkout);
+    const event = join(dir, `${name}.json`);
+    writeFileSync(event, JSON.stringify({ before: '0'.repeat(40), after: ids[2], commits: commits.map((id) => ({ id })) }));
+    return runAction(checkout, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  };
+  const branch = push('branch', ids);
+  assert.equal(branch.code, 1, branch.stdout + branch.stderr);
+  assert.match(branch.stdout, /FAIL first\.gif/);
+  assert.doesNotMatch(branch.stdout, /old\.gif/);
+  const whole = push('whole', [old, ...ids]);
+  assert.match(whole.stdout, /FAIL old\.gif/, whole.stdout + whole.stderr);
+  // A new tag lists no commits, so only its last commit is screened, and that one has no media.
+  const tag = push('tag', []);
+  assert.equal(tag.code, 0, tag.stdout + tag.stderr);
+  assert.doesNotMatch(tag.stdout, /first\.gif/);
 });
 
 test('unreadable files appear in the summary without counting as screened', () => {
