@@ -240,6 +240,13 @@ test('a new branch push screens media from every commit, not only the last one',
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /FAIL first\.gif/);
   assert.doesNotMatch(r.stdout, /PASS first\.gif/);
+
+  // A new tag lists no commits, so its last commit is screened.
+  g('reset', '-q', '--hard', first);
+  writeFileSync(event, JSON.stringify({ before: '0'.repeat(40), after: first, commits: [] }));
+  const tag = runAction(dir, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(tag.code, 1, tag.stdout + tag.stderr);
+  assert.match(tag.stdout, /FAIL first\.gif/);
 });
 
 test('unreadable files appear in the summary without counting as screened', () => {

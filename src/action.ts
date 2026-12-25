@@ -42,7 +42,8 @@ export function changedFiles(exts: Set<string>): string[] {
       ...(c.added ?? []),
       ...(c.modified ?? []),
     ]);
-    files = [...new Set(pushed)];
+    // A tag, or a branch without new commits, lists none. The last commit is screened then, as before.
+    files = pushed.length ? [...new Set(pushed)] : gitDiff(['HEAD^1', 'HEAD']);
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);
   }
