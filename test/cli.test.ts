@@ -86,6 +86,13 @@ test('flashes that change place warn, --strict exits 1, and --fix does not retry
   assert.equal(j.tries.length, 1, JSON.stringify(j.tries));
 });
 
+test('--fix-out without --fix says so and does not look at the file', () => {
+  const r = runCli(['no-such-clip.mp4', '--fix-out', join(OUT, 'never.mp4')]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /add --fix to write it/);
+  assert.doesNotMatch(r.stderr, /ENOENT/);
+});
+
 test('SARIF 2.1.0 output', async () => {
   const file = await writeClip('fail-red-4hz', '.mp4');
   const out = join(OUT, 'red.sarif');

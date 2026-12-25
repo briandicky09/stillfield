@@ -29,7 +29,7 @@ Options
                          video full screen at 1024x768, GIFs and images at their own size, pages 1024x768)
   --area <rule>          wcag (default, 25% of any 341x256 field), understanding (87,296 CSS px), frame (25% of frame)
   --fix                  write a reduced flash version (video or GIF) and screen the written file again
-  --fix-out <file>       where to write it (default <name>.reduced.mp4 or .gif next to the input; one input only)
+  --fix-out <file>       where --fix writes it (default <name>.reduced.mp4 or .gif next to the input; one input only)
   --fps <n>              frame rate for PNG folders and web pages (default 30)
   --duration <s>         seconds to record a web page (default 10)
   --settle <s>           seconds to let a web page settle first (default 1)
@@ -108,6 +108,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const area = (values.area ?? 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`--area must be wcag, understanding or frame`);
+  if (fixOut !== undefined && !values.fix) throw new Error('--fix-out only names the file; add --fix to write it');
   if (values.fix && fixOut && inputs.length > 1) {
     throw new Error('--fix-out names one file; with several inputs leave it out (each gets <name>.reduced next to it)');
   }
