@@ -170,7 +170,7 @@ export class FlashAnalyzer {
   private lDir: Int8Array;
   private lCounted: Uint8Array;
   // red state: the reference saturated red of the current red run, the non red state farthest from it, the side of
-  // the last counted transition (0 none, 1 red, 2 other) and whether the next red sample starts a new red run
+  // the last counted transition (0 none, 1 red, 2 other) and the side of the current run
   private rRedU: Float32Array;
   private rRedV: Float32Array;
   private rHasRed: Uint8Array;
@@ -178,7 +178,7 @@ export class FlashAnalyzer {
   private rOthV: Float32Array;
   private rHasOth: Uint8Array;
   private rSide: Uint8Array;
-  private rFresh: Uint8Array;
+  private rRun: Uint8Array;
   private readonly doRed: boolean;
   private general: Channel;
   private red: Channel;
@@ -268,7 +268,7 @@ export class FlashAnalyzer {
     this.rOthV = new Float32Array(rn);
     this.rHasOth = new Uint8Array(rn);
     this.rSide = new Uint8Array(rn);
-    this.rFresh = new Uint8Array(rn);
+    this.rRun = new Uint8Array(rn);
     this.general = new Channel('general', n, nBlocks);
     this.red = new Channel('red', this.doRed ? n : 0, this.doRed ? nBlocks : 0);
     const nWindows = (this.bW - this.winBW + 1) * (this.bH - this.winBH + 1);
@@ -444,6 +444,15 @@ export class FlashAnalyzer {
         // A red transition (WCAG 2.2 working definition): a move of more than 0.2 in u'v' between a saturated red
         // state and another state. Each side keeps its extreme (the most saturated red; the other state farthest
         // from that red), and a transition is counted each time the colour crosses to the other side.
+        // A short colour change can start a new run without counting as a transition. Keep only the
+        // opposite run's extreme, or a past shade can mask all later flashes between two new colours.
+        const side = isRed ? 1 : 2;
+        if (this.rRun[i] !== side) {
+          this.rRun[i] = side;
+          if (isRed) this.rHasRed[i] = 0;
+          else this.rHasOth[i] = 0;
+          if (!red.expire(i, this.times, cutoff)) this.rSide[i] = 0;
+        }
         const T2 = RED_UV_DELTA * RED_UV_DELTA;
         if (isRed) {
           const du = u - this.rOthU[i];
@@ -456,12 +465,10 @@ export class FlashAnalyzer {
             this.rRedU[i] = u;
             this.rRedV[i] = w;
             this.rHasRed[i] = 1;
-            this.rFresh[i] = 0;
-          } else if (!this.rHasRed[i] || this.rFresh[i]) {
+          } else if (!this.rHasRed[i]) {
             this.rRedU[i] = u;
             this.rRedV[i] = w;
             this.rHasRed[i] = 1;
-            this.rFresh[i] = 0;
           } else {
             const su = u - D65_UV[0], sv = w - D65_UV[1];
             const ou = this.rRedU[i] - D65_UV[0], ov = this.rRedV[i] - D65_UV[1];
@@ -482,7 +489,6 @@ export class FlashAnalyzer {
             this.rOthU[i] = u;
             this.rOthV[i] = w;
             this.rHasOth[i] = 1;
-            this.rFresh[i] = 1;
           } else if (!this.rHasOth[i]) {
             this.rOthU[i] = u;
             this.rOthV[i] = w;

@@ -314,3 +314,55 @@ test('a coverage reason from the source makes the report incomplete and at least
   b.addReason({ code: 'incomplete', level: 'warn', message: 'x' });
   assert.equal(b.finish().verdict, 'fail');
 });
+
+test('an earlier red shade cannot mask later red flashes at nearly constant luminance', () => {
+  const initial = [255, 0, 120];
+  const orange = [220, 110, 0];
+  const purple = [225, 0, 255];
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 200, displayHeight: 200, fps: 24 });
+  a.push([127, 127, 127], 0);
+  a.push(initial, 0.1);
+  for (let i = 0; i < 9; i++) a.push(i % 2 ? orange : purple, 2 + i / 24);
+  const r = a.finish();
+  assert.equal(r.general.maxFlashesPerSecond, 0);
+  assert.equal(r.red.maxFlashesPerSecond, 4);
+  assert.equal(r.wcag231, 'fail');
+});
+
+function alternatingColours(a: number[], b: number[], hold = 1): Report {
+  const analyzer = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 200, displayHeight: 200, fps: 24 });
+  for (let i = 0; i < 48; i++) analyzer.push(Math.floor(i / hold) % 2 ? b : a, i / 24);
+  return analyzer.finish();
+}
+
+test('red flash near misses below the chromaticity and saturation limits stay safe', () => {
+  // These saturated red and non red states are 0.194 apart in u'v', under the strict more than 0.2 rule. Their
+  // luminance difference is 0.006, so the general flash rule is quiet too.
+  const underUv = alternatingColours([255, 0, 120], [225, 0, 255]);
+  assert.equal(underUv.general.maxFlashesPerSecond, 0);
+  assert.equal(underUv.red.maxFlashesPerSecond, 0);
+  assert.equal(underUv.wcag231, 'pass');
+
+  // These states are 0.203 apart, but neither is saturated red: the first has R/(R+G+B) = 0.797, just under 0.8.
+  // Their luminance difference is 0.081, also under the general flash threshold.
+  const underSaturation = alternatingColours([255, 100, 100], [225, 0, 255]);
+  assert.equal(underSaturation.general.maxFlashesPerSecond, 0);
+  assert.equal(underSaturation.red.maxFlashesPerSecond, 0);
+  assert.equal(underSaturation.wcag231, 'pass');
+
+  // The same red as above against grey is 0.205 apart, just over the chromaticity limit, and still nearly constant
+  // in luminance. It must not be lost with the near misses.
+  const overUv = alternatingColours([255, 0, 120], [127, 127, 127]);
+  assert.equal(overUv.general.maxFlashesPerSecond, 0);
+  assert.ok(overUv.red.maxFlashesPerSecond > 3);
+  assert.equal(overUv.wcag231, 'fail');
+});
+
+test('exactly three opposing red flashes a second stays at the limit', () => {
+  // A change every four frames at 24 fps makes six opposing transitions, three flashes, in one second.
+  const r = alternatingColours([255, 0, 120], [127, 127, 127], 4);
+  assert.equal(r.general.maxFlashesPerSecond, 0);
+  assert.equal(r.red.maxFlashesPerSecond, 3);
+  assert.equal(r.wcag231, 'pass');
+  assert.ok(r.reasons.some((x) => x.code === 'red-at-limit' && x.level === 'warn'));
+});
