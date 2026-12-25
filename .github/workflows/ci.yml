@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   part:
-    name: tests ${{ matrix.part }}/8
+    name: tests ${{ matrix.part }}/${{ strategy.job-total }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -43,7 +43,7 @@ jobs:
           npx playwright-core install chromium
           wait "$ffmpeg" || { cat "$RUNNER_TEMP/ffmpeg.log"; exit 1; }
       - name: Run part ${{ matrix.part }} of the tests
-        run: node test/run-shard.ts ${{ matrix.part }}/8
+        run: node test/run-shard.ts ${{ matrix.part }}/${{ strategy.job-total }}
 
   # One name to look at, and to require, however many parts there are.
   test:
