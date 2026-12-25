@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   part:
-    name: tests ${{ matrix.part }}/6
+    name: tests ${{ matrix.part }}/8
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +43,7 @@ jobs:
           npx playwright-core install chromium
           wait "$ffmpeg" || { cat "$RUNNER_TEMP/ffmpeg.log"; exit 1; }
       - name: Run part ${{ matrix.part }} of the tests
-        run: node test/run-shard.ts ${{ matrix.part }}/6
+        run: node test/run-shard.ts ${{ matrix.part }}/8
 
   # One name to look at, and to require, however many parts there are.
   test:

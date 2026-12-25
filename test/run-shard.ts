@@ -1,4 +1,4 @@
-// Runs one part of the tests: `node test/run-shard.ts 2/6` runs the second of six parts. CI starts all parts at
+// Runs one part of the tests: `node test/run-shard.ts 2/8` runs the second of eight parts. CI starts all parts at
 // the same time on machines of their own. `npm test` runs everything here, one file after the other.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
@@ -7,18 +7,19 @@ import { pathToFileURL } from 'node:url';
 
 /** Seconds a file took on a GitHub runner (25 December 2026). Only a hint: a wrong number costs time, never a test. */
 const SECONDS: Readonly<Record<string, number>> = {
-  'cli.test.ts': 78,
-  'web-long.test.ts': 73,
-  'web.test.ts': 70,
-  'coverage.test.ts': 66,
-  'url-images.test.ts': 66,
-  'regressions-node.test.ts': 56,
-  'url.test.ts': 55,
-  'analyzer.test.ts': 50,
-  'action.test.ts': 30,
-  'picture.test.ts': 17,
-  'gif.test.ts': 13,
-  'mcp.test.ts': 7,
+  'cli.test.ts': 91,
+  'web.test.ts': 76,
+  'coverage.test.ts': 72,
+  'web-long.test.ts': 69,
+  'url-images.test.ts': 64,
+  'regressions-node.test.ts': 55,
+  'analyzer.test.ts': 54,
+  'url.test.ts': 52,
+  'action.test.ts': 23,
+  'picture.test.ts': 15,
+  'gif.test.ts': 12,
+  'mcp.test.ts': 6,
+  'framerate.test.ts': 5,
 };
 
 /** What a file that is not listed counts for. */
@@ -40,7 +41,7 @@ export function shardOf(files: readonly string[], index: number, count: number):
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const [index, count] = (/^(\d+)\/(\d+)$/.exec(process.argv[2] ?? '') ?? []).slice(1).map(Number);
   if (!index || !count || index > count) {
-    console.error('usage: node test/run-shard.ts <part>/<parts>, for example 2/6');
+    console.error('usage: node test/run-shard.ts <part>/<parts>, for example 2/8');
     process.exit(2);
   }
   const files = shardOf(readdirSync(import.meta.dirname).filter((f) => f.endsWith('.test.ts')), index, count);
