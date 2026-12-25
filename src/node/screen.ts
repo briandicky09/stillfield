@@ -243,7 +243,13 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
     await enc.close(finalDuration);
   }
-  if (status.exitCode !== 0) throw new Error(`ffmpeg stopped while reading ${input}: ${status.errors.join('; ')}`);
+  if (status.exitCode !== 0 || status.errors.length) {
+    throw new Error(`ffmpeg reported an error while reading ${input}: ${status.errors.join('; ')}`);
+  }
+  // A partial encode can be a perfectly readable file. Compare both decodes before publishing it.
+  if (status.frames !== before.media.frames) {
+    throw new Error(`Read ${status.frames} frames while filtering ${input}, expected ${before.media.frames} from the initial screen`);
+  }
   if (variableTiming) {
     const writtenDuration = probe(out).videoDuration;
     const expectedDuration = status.lastT + finalDuration;
