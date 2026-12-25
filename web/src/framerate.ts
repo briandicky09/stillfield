@@ -151,6 +151,15 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     if (!mdia) continue;
     const hdlr = child(moov, mdia, 'hdlr');
     if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
+    // A single normal-speed edit just trims or shifts the timeline. Multiple
+    // cuts can join short holds, and a speed change rescales every hold.
+    const edts = child(moov, trak, 'edts');
+    const elst = edts && child(moov, edts, 'elst');
+    if (elst) {
+      const version = moov[elst.start];
+      const rate = elst.start + (version === 1 ? 24 : 16);
+      if (version > 1 || rate + 4 > elst.end || u32(moov, elst.start + 4) !== 1 || u32(moov, rate) !== 0x10000) return null;
+    }
     const mdhd = child(moov, mdia, 'mdhd');
     if (!mdhd) return null;
     const timescale = moov[mdhd.start] === 1 ? u32(moov, mdhd.start + 20) : u32(moov, mdhd.start + 12);

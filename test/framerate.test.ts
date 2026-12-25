@@ -158,3 +158,17 @@ test('unusual display offsets do not hide the rate', () => {
   assert.equal(read([20, ...Array(59).fill(0)])?.fps, 50);
   assert.equal(read(Array(61).fill(0), [20, 0, ...Array(59).fill(20)])?.maxFps, 50);
 });
+
+test('a double speed movie edit cannot use the unedited sampling rate', async () => {
+  for (const ext of ['mp4', 'mov']) {
+    const file = make('rate-edit.' + ext, '40', ['-c:v', 'libx264', '-bf', '0', '-use_editlist', '1']);
+    const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+    const edit = data.indexOf('elst');
+    assert.ok(edit > 0);
+    assert.equal(data.readUInt32BE(edit + 8), 1);
+    const rate = edit + (data[edit + 4] === 1 ? 28 : 20);
+    assert.equal(data.readUInt32BE(rate), 65536);
+    data.writeUInt32BE(2 * 65536, rate);
+    assert.equal(await detectFrameRate(new Blob([data])), null);
+  }
+});
