@@ -353,6 +353,30 @@ export interface Encoder {
   close(): Promise<void>;
 }
 
+const GIF_PALETTE = 'split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a';
+
+/** GIF frames have individual delays in hundredths of a second. Keep one picture per input frame. */
+export function encodeTimedGif(out: string, width: number, height: number, delays: number[], loop: number): Encoder {
+  requireFfmpeg();
+  const encoder = startEncoder([
+    '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-f', 'matroska', '-i', 'pipe:0',
+    '-vf', GIF_PALETTE, ...passthroughArgs(), '-enc_time_base', '1/100',
+    '-loop', String(loop), '-final_delay', String(Math.round(delays[delays.length - 1] * 100)), out,
+  ], out);
+  let tick = 0;
+  let index = 0;
+  return {
+    async write(frame) {
+      if (!index) await encoder.write(timedRgbHeader(width, height));
+      const hold = Math.round(delays[index++] * TICKS_PER_SECOND);
+      await encoder.write(timedRgbFrameHeader(frame.length, tick, hold));
+      await encoder.write(frame);
+      tick += hold;
+    },
+    close: encoder.close,
+  };
+}
+
 /** Encodes rgb24 frames at a constant frame rate. `.gif` outputs use a generated palette. */
 export function encodeVideo(
   out: string,
@@ -366,7 +390,7 @@ export function encodeVideo(
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0'];
   if (gif) {
     // GIF muxer: -loop 0 loops forever, -1 plays once, n repeats n times
-    args.push('-vf', 'split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a', '-loop', String(opts.loop ?? 0), out);
+    args.push('-vf', GIF_PALETTE, '-loop', String(opts.loop ?? 0), out);
   } else {
     args.push(...videoOutputArgs(out, opts));
   }

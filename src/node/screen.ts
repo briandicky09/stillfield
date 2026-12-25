@@ -6,7 +6,7 @@ import { decodeGif, loopGifFrames } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, Reason, Report } from '../core/types.ts';
-import { decodeVideo, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
+import { decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
 import { openSource } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
@@ -269,14 +269,9 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
     displayHeight: before.settings.display.height,
     tau,
   });
-  // constant frame rate from the shortest delay (GIF delays are whole hundredths of a second)
-  const minDelay = Math.max(0.02, Math.min(...gif.delays));
-  const fps = Math.round(1 / minDelay);
-  // ffmpeg's GIF muxer: -1 plays once, 0 loops forever, n repeats n more times (as the NETSCAPE loop count)
-  const enc = encodeVideo(out, gif.width, gif.height, fps, { loop: once ? -1 : gif.loopCount! });
+  const enc = encodeTimedGif(out, gif.width, gif.height, gif.delays, gif.loopCount ?? -1);
   const loops = Math.round(seq.length / gif.frames.length);
   const rgb = new Uint8Array(gif.width * gif.height * 3);
-  let written = 0;
   for (let i = 0; i < seq.length; i++) {
     const s = seq[i];
     const res = filter.process(gif.frames[s.frame], s.t);
@@ -286,12 +281,7 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
         rgb[q + 1] = res[p + 1];
         rgb[q + 2] = res[p + 2];
       }
-      const loopStart = (loops - 1) * total;
-      const endT = (i + 1 < seq.length ? seq[i + 1].t : loops * total) - loopStart;
-      while (written < Math.round(endT * fps)) {
-        await enc.write(rgb);
-        written++;
-      }
+      await enc.write(rgb);
     }
   }
   await enc.close();
