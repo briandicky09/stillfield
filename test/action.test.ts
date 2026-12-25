@@ -256,3 +256,22 @@ test('unreadable files appear in the summary without counting as screened', () =
   assert.match(r.summary, /Screened 0 files/);
   assert.match(r.summary, /broken\.gif.*NOT SCREENED/);
 });
+
+test('a changed clip missing from the checkout counts as not screened', () => {
+  const dir = join(OUT, 'action-missing-change');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'base');
+  writeFileSync(join(dir, 'added.mp4'), 'media');
+  git('add', 'added.mp4');
+  git('commit', '-qm', 'add media');
+  rmSync(join(dir, 'added.mp4'));
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', INPUT_PATHS: '' });
+  assert.equal(r.code, 2, r.summary);
+  assert.match(r.summary, /added\.mp4.*NOT SCREENED/);
+});
