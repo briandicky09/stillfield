@@ -232,3 +232,12 @@ test('report paths cannot overwrite inputs or each other', async () => {
   const out = join(OUT, 'both.json');
   assert.equal(runCli([file, '--out', out, '--sarif', out]).code, 2);
 });
+
+test('a report cannot overwrite a file URL input even when --fix rejects it', () => {
+  const page = join(OUT, 'local page.html');
+  writeFileSync(page, '<p>original</p>');
+  const r = runCli([pathToFileURL(page).href, '--fix', '--out', page]);
+  assert.equal(r.code, 2);
+  assert.equal(readFileSync(page, 'utf8'), '<p>original</p>');
+  assert.match(r.stderr, /overwrite/);
+});

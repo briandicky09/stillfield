@@ -2,6 +2,7 @@
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
 import { statSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
 import { VERSION } from './core/analyzer.ts';
@@ -116,6 +117,9 @@ async function main(argv: string[]): Promise<number> {
   // first write, while every input still names the file the user supplied.
   const reserved = inputs.filter((input) => !isUrl(input));
   const outputs = values.fix ? reserved.map((input) => fixOut ?? defaultFixPath(input)) : [];
+  // A local page can be given as a file URL. It is still an input even
+  // when --fix rejects it and the command writes an empty report.
+  for (const input of inputs) if (/^file:\/\//i.test(input)) reserved.push(fileURLToPath(input));
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
   for (const output of outputs) {
