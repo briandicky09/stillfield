@@ -45,7 +45,7 @@ const EPS = 1e-6;
 /** Reason codes that mean part of the content was not screened (the report is then not complete). */
 export const COVERAGE_CODES: readonly Reason['code'][] = ['incomplete', 'sample-rate', 'uncontrolled-content', 'no-frames'];
 /**
- * Directions in u'v' from any other state to any saturated red more than 0.2 away: all lie between -32 and 91 degrees.
+ * Directions in u'v' from any other state to any saturated red more than 0.2 away: all lie between -33 and 92 degrees.
  * The farthest state in the nearest of these directions is at most 0.9 % closer than the farthest state of all, so a
  * pair can only be overlooked when it is less than 0.2019 apart.
  */
@@ -53,7 +53,7 @@ const RED_DIRS = 8;
 const RED_DIR_U = new Float64Array(RED_DIRS);
 const RED_DIR_V = new Float64Array(RED_DIRS);
 for (let k = 0; k < RED_DIRS; k++) {
-  const angle = ((-32 + ((k + 0.5) * 123) / RED_DIRS) * Math.PI) / 180;
+  const angle = ((-33 + ((k + 0.5) * 125) / RED_DIRS) * Math.PI) / 180;
   RED_DIR_U[k] = Math.cos(angle);
   RED_DIR_V[k] = Math.sin(angle);
 }
