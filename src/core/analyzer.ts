@@ -804,14 +804,16 @@ export class FlashAnalyzer {
     }
   }
 
-  /** Finishes the analysis and returns the report. */
-  finish(): Report {
+  /** End time in seconds includes the last frame hold. Estimate it when the decoder has no duration. */
+  finish(endTime?: number): Report {
     if (this.finished) return this.finished;
     const frames = this.frame;
     const first = frames ? this.times[0] : 0;
     const last = frames ? this.times[frames - 1] : 0;
-    const duration = frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
-    const fps = frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
+    const knownEnd = frames > 0 && endTime !== undefined && Number.isFinite(endTime) && endTime > last;
+    const duration = knownEnd ? endTime - first
+      : frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
+    const fps = knownEnd ? frames / duration : frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
     // The last picture is held too.
     for (const ch of [this.general, this.red]) this.extendThrough(ch, last, first + duration);
     const reasons: Reason[] = [];
