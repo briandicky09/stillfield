@@ -315,8 +315,8 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         }
       }
       await page.evaluate(() => {
-        const w = window as unknown as { __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number } };
-        w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0 };
+        const w = window as unknown as { __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number; frames: number } };
+        w.__fc = { base: new WeakMap(), videos: new WeakSet(), seen: 0, frames: 0 };
       });
       const first = await page.evaluate(inventory);
       let timeouts = 0;
@@ -326,10 +326,12 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         if (k > 0) await page.clock.runFor(dtMs);
         const step = page.evaluate(async (elapsed: number) => {
           const w = window as unknown as {
-            __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number };
+            __fc: { base: WeakMap<object, number>; videos: WeakSet<object>; seen: number; frames: number };
             __fcRoots: () => (Document | ShadowRoot)[];
           };
           const fc = w.__fc;
+          // A frame can appear and disappear between the two full inventories.
+          fc.frames = Math.max(fc.frames, window.frames.length);
           const roots = w.__fcRoots();
           // animations in shadow trees are not in document.getAnimations(), so each root is asked
           const anims = new Set<Animation>();
@@ -368,13 +370,16 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
       }
       // look again after the capture: content added while it ran counts as much as content there at the start
       const last = await page.evaluate(inventory);
-      const videosSeen = await page.evaluate(() => (window as unknown as { __fc: { seen: number } }).__fc.seen);
+      const peak = await page.evaluate(() => {
+        const { seen, frames } = (window as unknown as { __fc: { seen: number; frames: number } }).__fc;
+        return { videos: seen, frames };
+      });
       const closedAll = await closedShadowRoots(context, page);
       const images = [...new Set([...first.images, ...last.images, ...loaded.keys()])];
       await checkImages(images, rootDir, context, loaded, page.url(), reasons);
       const smil = Math.max(first.smil, last.smil);
-      const framesCount = Math.max(first.frames, last.frames);
-      const videos = Math.max(videosSeen, first.videos, last.videos);
+      const framesCount = Math.max(peak.frames, first.frames, last.frames);
+      const videos = Math.max(peak.videos, first.videos, last.videos);
       if (smil) {
         reasons.push({
           code: 'uncontrolled-content',
