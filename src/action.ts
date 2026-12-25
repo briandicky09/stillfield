@@ -12,7 +12,7 @@ const env = (k: string, d = '') => (process.env[k] ?? d).trim();
 
 /** Changed paths, NUL separated and unquoted (git quotes names with non ASCII bytes otherwise). */
 function gitDiff(args: string[]): string[] {
-  const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMR', ...args];
+  const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMRT', ...args];
   const r = spawnSync('git', full, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${full.join(' ')} failed: ${r.stderr.trim()}`);
   return r.stdout.split('\0').filter(Boolean);
