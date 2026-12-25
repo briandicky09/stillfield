@@ -10,7 +10,7 @@ import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
 import { defaultFixPath, fix, sameFile, screen, toSarif } from './node/screen.ts';
-import { isUrl, parseDisplay } from './node/sources.ts';
+import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
 Screens video, GIFs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
@@ -135,6 +135,14 @@ async function main(argv: string[]): Promise<number> {
   for (const input of inputs) if (/^file:\/\//i.test(input)) reserved.push(fileURLToPath(input));
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  // A sequence names a directory, but each frame is an input too.
+  if (outputs.length) {
+    for (const input of inputs) {
+      if (!isUrl(input) && statSync(input, { throwIfNoEntry: false })?.isDirectory()) {
+        for (const frame of pngFiles(input)) reserved.push(frame);
+      }
+    }
+  }
   const destinations = new Set<string>();
   for (const output of outputs) {
     const dest = outputs.length > 1 ? destination(output) : output;

@@ -276,3 +276,15 @@ test('two new reports cannot target the same file via a dangling symlink', async
   assert.match(r.stderr, /overwrite/);
   assert.equal(existsSync(out), false);
 });
+
+test('reports cannot replace a PNG sequence frame through a link', () => {
+  const dir = writePngFolder('pass-full-2hz');
+  const frame = join(dir, 'frame0.png');
+  const original = readFileSync(frame);
+  const output = join(mkdtempSync(join(OUT, 'sequence-')), 'report.json');
+  symlinkSync(frame, output);
+  const result = runCli([dir, '--out', output]);
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /refusing to overwrite/);
+  assert.deepEqual(readFileSync(frame), original);
+});

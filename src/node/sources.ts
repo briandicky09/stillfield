@@ -252,9 +252,13 @@ function readPng(file: string): PNG {
   return PNG.sync.read(buf);
 }
 
+export function pngFiles(path: string): string[] {
+  return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
+}
+
 function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number]): Source {
   const files = statSync(path).isDirectory()
-    ? readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).sort(naturalSort).map((f) => join(path, f))
+    ? pngFiles(path).sort(naturalSort)
     : [path];
   if (!files.length) throw new Error(`no .png files in ${path}`);
   const first = readPng(files[0]);
