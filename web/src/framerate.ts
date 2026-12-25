@@ -210,11 +210,20 @@ const SEGMENT = 0x18538067;
 const TRACKS = 0x1654ae6b;
 const TRACK_ENTRY = 0xae;
 const TRACK_TYPE = 0x83;
+const TRACK_NUMBER = 0xd7;
+const FLAG_DEFAULT = 0x88;
+const FLAG_ENABLED = 0xb9;
 const DEFAULT_DURATION = 0x23e383;
 const CLUSTER = 0x1f43b675;
 
-export function webmRate(b: Uint8Array): FrameRate | null {
-  const walk = (from: number, to: number): FrameRate | null | 'stop' => {
+interface VideoTrack {
+  number: number;
+  duration: number;
+}
+
+function videoTrack(b: Uint8Array): VideoTrack | null {
+  let fallback: VideoTrack | null = null;
+  const walk = (from: number, to: number): VideoTrack | null | 'stop' => {
     let p = from;
     while (p < to) {
       const id = vint(b, p, true);
@@ -229,7 +238,8 @@ export function webmRate(b: Uint8Array): FrameRate | null {
         if (r) return r;
       } else if (id.value === TRACK_ENTRY) {
         let type = 0;
-        let dur = 0;
+        let duration = 0, number = 0;
+        let enabled = true, preferred = true; // both flags default to 1
         let q = start;
         while (q < end) {
           const cid = vint(b, q, true);
@@ -239,10 +249,16 @@ export function webmRate(b: Uint8Array): FrameRate | null {
           let v = 0;
           for (let i = 0; i < cs.value && i < 8; i++) v = v * 256 + b[cstart + i];
           if (cid.value === TRACK_TYPE) type = v;
-          if (cid.value === DEFAULT_DURATION) dur = v;
+          if (cid.value === DEFAULT_DURATION) duration = v;
+          if (cid.value === TRACK_NUMBER) number = v;
+          if (cid.value === FLAG_DEFAULT) preferred = v !== 0;
+          if (cid.value === FLAG_ENABLED) enabled = v !== 0;
           q = cstart + cs.value;
         }
-        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, container: 'webm' } : 'stop';
+        if (type === 1 && enabled) {
+          if (preferred) return { number, duration };
+          fallback ??= { number, duration };
+        }
       }
       if (size.unknown) return 'stop';
       p = end;
@@ -250,10 +266,19 @@ export function webmRate(b: Uint8Array): FrameRate | null {
     return null;
   };
   const r = walk(0, b.length);
-  return r === 'stop' ? null : r;
+  return r && r !== 'stop' ? r : fallback;
 }
 
-const TRACK_NUMBER = 0xd7;
+function trackRate(track: VideoTrack | null): FrameRate | null {
+  if (!track || !(track.duration > 0)) return null;
+  const fps = 1e9 / track.duration;
+  return { fps, maxFps: fps, container: 'webm' };
+}
+
+export function webmRate(b: Uint8Array): FrameRate | null {
+  return trackRate(videoTrack(b));
+}
+
 const INFO = 0x1549a966;
 const TIMESTAMP_SCALE = 0x2ad7b1;
 const CLUSTER_TIME = 0xe7;
@@ -267,14 +292,11 @@ const READ_STEP = 8 << 20;
  * Fastest rate from the times of a WebM's own frames. DefaultDuration is only one number: in a file with a variable
  * frame rate it is the average, and short flashes between long frames are missed at that rate.
  */
-async function webmFastest(blob: Blob): Promise<number> {
+async function webmFastest(blob: Blob, video: number): Promise<number> {
   let buf: Uint8Array = new Uint8Array(0);
   let at = 0; // where buf starts in the file
   let scale = 1e6; // nanoseconds in a tick
   let cluster = 0;
-  let number = 0;
-  let isVideo = false;
-  let video = -1;
   const times: number[] = [];
   for (let p = 0; p < blob.size; ) {
     if (p < at || p + 64 > at + buf.length) {
@@ -290,15 +312,7 @@ async function webmFastest(blob: Blob): Promise<number> {
     if (size.value <= 8) for (let i = 0; i < size.value; i++) v = v * 256 + buf[start + i];
     if (id.value === TIMESTAMP_SCALE) scale = v;
     else if (id.value === CLUSTER_TIME) cluster = v;
-    else if (id.value === TRACK_ENTRY) {
-      number = 0;
-      isVideo = false;
-    } else if (id.value === TRACK_NUMBER || id.value === TRACK_TYPE) {
-      // Either field can come first within a TrackEntry.
-      if (id.value === TRACK_NUMBER) number = v;
-      else isVideo = v === 1;
-      if (isVideo && number && video < 0) video = number;
-    } else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+    else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
       const track = vint(buf, start, false);
       if (track && track.value === video) times.push(cluster + (((buf[start + track.len] << 24) | (buf[start + track.len + 1] << 16)) >> 16));
     }
@@ -319,8 +333,10 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
   try {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
-      const rate = webmRate(await bytes(blob, 0, 4 << 20));
-      return rate && { ...rate, maxFps: Math.max(rate.fps, await webmFastest(blob)) };
+      const track = videoTrack(await bytes(blob, 0, 4 << 20));
+      if (!track?.number) return null;
+      const rate = trackRate(track);
+      return rate && { ...rate, maxFps: Math.max(rate.fps, await webmFastest(blob, track.number)) };
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole
