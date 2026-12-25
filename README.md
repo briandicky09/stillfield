@@ -155,7 +155,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 ### Proof
 
 - `npm test` runs about 190 tests (unit, end to end, browser). It takes several minutes and needs ffmpeg and the
-  Chromium build from the install step; `npm run test:unit` needs neither. They cover colour maths against hand
+  Chromium build from the install step; `npm run test:unit` needs only Chromium. They cover colour maths against hand
   computed values, 23 synthetic clips, 21 with known answers and 2 for characterisation (full screen 2 and 4 flashes
   a second, small area, saturated red at constant luminance, red starting from an in between pink, smooth red fades,
   slow fades, smooth multi frame fades, borderlines at exactly 3 a second and at 85% and 117% of the area limit, counter phase flashing,
