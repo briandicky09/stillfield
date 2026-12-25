@@ -214,18 +214,18 @@ test('a new branch screens media from every commit in a checkout with fetch-dept
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
-  g(origin, 'init', '-q');
+  g(origin, 'init', '-q', '-b', 'main');
   g(origin, 'config', 'user.email', 'test@example.invalid');
   g(origin, 'config', 'user.name', 'test');
   g(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
-  const commit = async (file: string, clip: string | null) => {
+  const commit = async (file: string, clip: string | null, message = file) => {
     if (clip) copyFileSync(await writeClip(clip, '.gif'), join(origin, file));
     else writeFileSync(join(origin, file), file);
     g(origin, 'add', '.');
-    g(origin, 'commit', '-qm', file);
+    g(origin, 'commit', '-qm', message);
     return g(origin, 'rev-parse', 'HEAD');
   };
-  const old = await commit('old.gif', 'fail-red-4hz');
+  const old = await commit('old.gif', 'fail-red-4hz', 'first\n\nparent main');
   const ids = [await commit('first.gif', 'fail-red-4hz'), await commit('second.txt', null), await commit('third.txt', null)];
   // The event in a workflow names the commits, but not their files.
   const push = (name: string, commits: string[]) => {

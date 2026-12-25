@@ -30,12 +30,14 @@ function parentOf(sha: string): string {
   const raw = () => spawnSync('git', ['cat-file', 'commit', sha], { encoding: 'utf8' });
   const has = (rev: string) => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`]).status === 0;
   let commit = raw();
-  let parent = /^parent (\w+)$/m.exec(commit.stdout)?.[1];
+  // Only the header counts: a message can hold a line that starts with "parent" too.
+  const firstParent = () => /^parent ([0-9a-f]+)$/m.exec(commit.stdout.split('\n\n', 1)[0])?.[1];
+  let parent = firstParent();
   if (commit.status !== 0 || (parent && !has(parent))) {
     const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=2', 'origin', sha], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`The first commit of this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
     commit = raw();
-    parent = /^parent (\w+)$/m.exec(commit.stdout)?.[1];
+    parent = firstParent();
   }
   return parent ?? spawnSync('git', ['hash-object', '-t', 'tree', '--stdin'], { input: '', encoding: 'utf8' }).stdout.trim();
 }
