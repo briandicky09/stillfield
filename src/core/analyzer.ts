@@ -810,6 +810,8 @@ export class FlashAnalyzer {
     const last = frames ? this.times[frames - 1] : 0;
     const duration = frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
     const fps = frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
+    // The last picture is held too.
+    for (const ch of [this.general, this.red]) this.extendThrough(ch, last, first + duration);
     const reasons: Reason[] = [];
     const windows: WorstWindow[] = [];
     const describe = (s: Segment): string => {

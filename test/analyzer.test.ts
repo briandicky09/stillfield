@@ -490,3 +490,12 @@ test('a qualifying rate can reach four seconds between frames', () => {
   a.push([1], 5.5);
   assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing' && r.end === 5));
 });
+
+test('the hold of the last frame counts toward sustained flashing', () => {
+  for (const fps of [24, 25, 30, 50, 60]) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', fps });
+    // Two flashes a second. The fourth transition comes at 1 s, and the clip ends four seconds later.
+    for (let i = 0; i < 5 * fps; i++) a.push([Math.floor((4 * i) / fps + 1e-9) % 2], i / fps);
+    assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing'), `${fps} fps`);
+  }
+});

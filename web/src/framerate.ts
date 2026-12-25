@@ -102,23 +102,21 @@ function pace(entries: { count: number; delta: number }[], second: number): { ty
 }
 
 /** Decode order can differ from display order. Adjacent presentation times give the actual holds. */
-function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: number; delta: number }[], frames: number) {
+function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: number; delta: number }[]) {
+  const frames = entries.reduce((n, e) => n + e.count, 0);
   // A single run can claim billions of frames. Fall back to the unknown-rate warning before expanding it.
-  if (frames > 1_000_000 || ctts.start + 8 > ctts.end || b[ctts.start] > 1) return null;
-  const runs = u32(b, ctts.start + 4);
-  if (ctts.start + 8 + runs * 8 > ctts.end) return null;
+  if (frames > 1_000_000) return null;
   const pts = new Float64Array(frames);
-  let dts = 0, index = 0, run = 0, left = 0, offset = 0;
+  let dts = 0, index = 0, pos = ctts.start + 8, left = 0, offset = 0;
   let latest = -Infinity, finalHold = 0;
   for (const { count, delta } of entries) {
     for (let i = 0; i < count; i++) {
-      if (!left) {
-        if (run >= runs) return null;
-        const pos = ctts.start + 8 + run++ * 8;
-        left = u32(b, pos);
-        if (!left) return null;
-        offset = u32(b, pos + 4);
-        if (b[ctts.start] === 1) offset |= 0; // signed offsets in version 1
+      while (!left) {
+        const more = pos + 8 <= ctts.end;
+        left = more ? u32(b, pos) : Infinity; // frames without an offset are shown at their decode time
+        // Version 0 says unsigned, but QuickTime files have negative offsets in it too.
+        offset = more ? u32(b, pos + 4) | 0 : 0;
+        pos += 8;
       }
       const time = dts + offset;
       pts[index++] = time;
@@ -130,12 +128,11 @@ function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: numbe
       left--;
     }
   }
-  if (left || run !== runs) return null;
   pts.sort();
   const shown: typeof entries = [];
   for (let i = 0; i < frames; i++) {
     const delta = i + 1 < frames ? pts[i + 1] - pts[i] : finalHold;
-    if (!delta) return null;
+    if (!delta) continue; // replaced at once, never seen
     const last = shown[shown.length - 1];
     if (last?.delta === delta) last.count++;
     else shown.push({ count: 1, delta });
@@ -169,15 +166,13 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     for (let i = 0; i < n && stts.start + 8 + i * 8 + 8 <= stts.end; i++) {
       const count = u32(moov, stts.start + 8 + i * 8);
       const delta = u32(moov, stts.start + 12 + i * 8);
-      if (count && delta) {
-        entries.push({ count, delta });
-        frames += count;
-      }
+      if (count) entries.push({ count, delta });
+      if (delta) frames += count;
     }
     if (!frames) return null; // fragmented MP4: the sample table lives in the fragments
     const ctts = child(moov, stbl!, 'ctts');
-    const shown = ctts ? presentationDurations(moov, ctts, entries, frames) : entries;
-    if (!shown) return null;
+    const shown = ctts ? presentationDurations(moov, ctts, entries) : entries.filter((e) => e.delta);
+    if (!shown?.length) return null;
     const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
     return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
