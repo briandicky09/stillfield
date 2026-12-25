@@ -60,7 +60,7 @@ export function changedFiles(exts: Set<string>): string[] {
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);
   }
-  return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)) && existsSync(f));
+  return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
 function explicitFiles(patterns: string[]): string[] {

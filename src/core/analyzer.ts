@@ -123,6 +123,8 @@ class Channel {
   open: Map<string, Segment> = new Map();
   extendedQueue: { t: number; dt: number }[] = [];
   extendedSum = 0;
+  nextExpiry = 0;
+  extendedPeak?: { rate: number; area: number; rect: Rect; rateIsMinimum: boolean };
   /** Per block, this frame's transitions up (or to red) less those down (or from red), in cells. */
   readonly net: Int16Array;
   /** Cells that made a transition in this frame. */
@@ -380,6 +382,8 @@ export class FlashAnalyzer {
     const bW = this.bW;
     const gW = this.gridW;
     const nB = bW * this.bH;
+    this.extendThrough(gen, prevT, time);
+    if (doRed) this.extendThrough(red, prevT, time);
     gen.hist.fill(0);
     gen.levelTotal.fill(0);
     gen.maxLevel = 0;
@@ -708,15 +712,43 @@ export class FlashAnalyzer {
       ...peak,
       rect: rect7,
     });
-    // extended flashing (IRIS extended failure, BT.1702 five second note): warn only
-    const q = ch.extendedQueue;
-    if (rate >= EXTENDED_TRANSITIONS) {
-      q.push({ t: time, dt });
-      ch.extendedSum += dt;
-    }
-    while (q.length && q[0].t <= time - EXTENDED_WINDOW + EPS) ch.extendedSum -= q.shift()!.dt;
-    this.track(ch, 'extended-flashing', ch.extendedSum >= EXTENDED_SECONDS - EPS, 'warn', time, peak);
+    ch.extendedPeak = rate >= EXTENDED_TRANSITIONS ? peak : undefined;
     return { rate, area7, spatialRate: whole.rate, spatialArea: whole.area };
+  }
+
+  // Between pictures the rate can only drop, when a transition turns one second old.
+  // Check those instants before adding the new picture. At steady frame rates they
+  // coincide with picture boundaries, so no extra area searches are needed.
+  private extendThrough(ch: Channel, start: number, time: number): void {
+    if (!ch.extendedPeak) return;
+    let end = time;
+    while (ch.nextExpiry < this.frame) {
+      const stamp = this.times[ch.nextExpiry];
+      if (stamp + 1 >= time - EPS) break;
+      ch.nextExpiry++;
+      if (stamp + 1 <= start + EPS) continue;
+      this.cum.fill(0);
+      let total = 0;
+      for (let i = 0; i < this.nCells; i++) {
+        if (ch.expire(i, this.times, stamp + EPS) < EXTENDED_TRANSITIONS) continue;
+        const x = Math.floor((i % this.gridW) / BLOCK_CELLS);
+        const y = Math.floor(i / this.gridW / BLOCK_CELLS);
+        this.cum[y * this.bW + x]++;
+        total++;
+      }
+      if (total * this.cellArea <= this.areaLimit ||
+          this.windowMax({ x: 0, y: 0 }, ch.count, EXTENDED_TRANSITIONS, total) <= this.areaLimit) {
+        end = stamp + 1;
+        break;
+      }
+    }
+    const q = ch.extendedQueue;
+    q.push({ t: end, dt: end - start });
+    ch.extendedSum += end - start;
+    const cutoff = end - EXTENDED_WINDOW;
+    while (q.length && q[0].t <= cutoff) ch.extendedSum -= q.shift()!.dt;
+    const overhang = Math.max(0, cutoff - (q[0].t - q[0].dt));
+    this.track(ch, 'extended-flashing', ch.extendedSum - overhang >= EXTENDED_SECONDS - EPS, 'warn', end, ch.extendedPeak);
   }
 
   private blockRect(bx: number, by: number): Rect {
@@ -778,6 +810,8 @@ export class FlashAnalyzer {
     const last = frames ? this.times[frames - 1] : 0;
     const duration = frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
     const fps = frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
+    // The last picture is held too.
+    for (const ch of [this.general, this.red]) this.extendThrough(ch, last, first + duration);
     const reasons: Reason[] = [];
     const windows: WorstWindow[] = [];
     const describe = (s: Segment): string => {

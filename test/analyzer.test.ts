@@ -467,3 +467,35 @@ test('two flashing strips fit in one field starting halfway between block rows',
   assert.equal(r.wcag231, 'fail');
   assert.equal(r.worstWindows[0].region.y, 2);
 });
+
+test('a long hold before the fourth transition is not sustained flashing', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
+  a.push([0], 0);
+  for (let i = 0; i < 5; i++) {
+    // Four transitions fit only near the end of the hold and briefly at the next burst.
+    const start = 1.1 * i;
+    a.push([1], start + 0.01);
+    a.push([0], start + 0.02);
+    a.push([1], start + 0.03);
+    a.push([0], start + 0.9);
+  }
+  assert.equal(a.finish().reasons.some((r) => r.code === 'extended-flashing'), false);
+});
+
+test('a qualifying rate can reach four seconds between frames', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
+  for (let i = 0; i <= 19; i++) a.push([i % 2], i / 4);
+  // The fourth transition at 1 s starts the run. The transition at 4 s
+  // expires at 5 s, before the next frame arrives.
+  a.push([1], 5.5);
+  assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing' && r.end === 5));
+});
+
+test('the hold of the last frame counts toward sustained flashing', () => {
+  for (const fps of [24, 25, 30, 50, 60]) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', fps });
+    // Two flashes a second. The fourth transition comes at 1 s, and the clip ends four seconds later.
+    for (let i = 0; i < 5 * fps; i++) a.push([Math.floor((4 * i) / fps + 1e-9) % 2], i / fps);
+    assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing'), `${fps} fps`);
+  }
+});
