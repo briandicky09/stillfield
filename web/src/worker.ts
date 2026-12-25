@@ -19,6 +19,7 @@ class Job {
   format: 'rgb' | 'rgba';
   stills: Still[] = [];
   nextThumb = 0;
+  thumbEvery = THUMB_EVERY;
   snaps: FieldSnapshot[] = [];
   open: Record<'general' | 'red', FieldSnapshot | null> = { general: null, red: null };
   limit: number;
@@ -135,10 +136,16 @@ class Job {
     const fixed = this.filter.process(data as Uint8Array, t);
     this.after.push(fixed, t);
     this.snapshot(t);
-    if (t >= this.nextThumb - 1e-6 && this.stills.length < MAX_STILLS) {
+    if (t >= this.nextThumb - 1e-6) {
+      // At the cap, keep every other still and sample half as often, so late frames still have a picture while
+      // memory stays bounded.
+      if (this.stills.length >= MAX_STILLS) {
+        this.stills = this.stills.filter((_, i) => i % 2 === 0);
+        this.thumbEvery *= 2;
+      }
       const tw = Math.min(THUMB_W, this.w);
       this.stills.push({ t, width: tw, height: Math.max(1, Math.round((this.h * tw) / this.w)), before: this.thumb(data), after: this.thumb(fixed) });
-      this.nextThumb = t + THUMB_EVERY;
+      this.nextThumb = t + this.thumbEvery;
     }
   }
 
