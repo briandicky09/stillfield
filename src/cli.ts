@@ -236,10 +236,16 @@ function quietLine(r: Report): string {
   return `${r.verdict.toUpperCase()} ${r.media.source}`;
 }
 
+// A pipe can still have a large JSON report queued when main returns.
+// Wait for both streams before exiting, without waiting on page timers.
+function exitAfterOutput(code: number): void {
+  process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
+}
+
 main(process.argv.slice(2)).then(
-  (c) => process.exit(c),
+  exitAfterOutput,
   (e) => {
     console.error(`stillfield: ${e instanceof Error ? e.message : e}`);
-    process.exit(2);
+    exitAfterOutput(2);
   },
 );
