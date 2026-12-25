@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { statSync, writeFileSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
@@ -60,6 +61,18 @@ function num(name: string, v: string | undefined, positive = false): number | un
     throw new Error(`--${name} must be a ${positive ? 'positive' : 'non negative'} number (got "${v}")`);
   }
   return n;
+}
+
+// New outputs have no inode yet. Resolve their containing folders and
+// follow any dangling links before comparing the names we plan to create.
+function destination(path: string): string {
+  const seen = new Set<string>();
+  while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (seen.has(path)) throw new Error(`circular output link: ${path}`);
+    seen.add(path);
+    path = resolve(realpathSync.native(dirname(path)), readlinkSync(path));
+  }
+  return join(realpathSync.native(dirname(path)), basename(path));
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -122,10 +135,13 @@ async function main(argv: string[]): Promise<number> {
   for (const input of inputs) if (/^file:\/\//i.test(input)) reserved.push(fileURLToPath(input));
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  const destinations = new Set<string>();
   for (const output of outputs) {
-    if (reserved.some((path) => sameFile(output, path))) {
+    const dest = outputs.length > 1 ? destination(output) : output;
+    if (destinations.has(dest) || reserved.some((path) => sameFile(output, path))) {
       throw new Error(`refusing to overwrite an input or another output with ${output}`);
     }
+    destinations.add(dest);
     reserved.push(output);
   }
   const opts = {

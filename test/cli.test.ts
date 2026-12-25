@@ -1,7 +1,7 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -251,4 +251,28 @@ test('SARIF keeps the failing input when --fix produces a passing GIF', async ()
   assert.match(r.stderr, /PASS/);
   const results = JSON.parse(r.stdout).runs[0].results;
   assert.ok(results.some((x: any) => x.level === 'error' && x.locations[0].physicalLocation.artifactLocation.uri.endsWith('fail-full-4hz.gif')));
+});
+
+test('a report cannot overwrite a new export through a linked folder', async () => {
+  const dir = mkdtempSync(join(OUT, 'alias-'));
+  const alias = join(dir, 'linked');
+  symlinkSync(dir, alias, 'dir');
+  const file = await writeClip('pass-full-2hz', '.gif');
+  const out = join(dir, 'new.gif');
+  const r = runCli([file, '--fix', '--fix-out', out, '--out', join(alias, 'new.gif')]);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.equal(existsSync(out), false);
+});
+
+test('two new reports cannot target the same file via a dangling symlink', async () => {
+  const dir = mkdtempSync(join(OUT, 'report-link-'));
+  const out = join(dir, 'new.json');
+  const alias = join(dir, 'alias.json');
+  symlinkSync(out, alias);
+  const file = await writeClip('pass-full-2hz', '.gif');
+  const r = runCli([file, '--out', out, '--sarif', alias]);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.equal(existsSync(out), false);
 });
