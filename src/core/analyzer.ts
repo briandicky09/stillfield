@@ -24,6 +24,8 @@ export const DISCLAIMER =
 
 /** Thresholds (SPEC.md). */
 export const GENERAL_DELTA = 0.1;
+// Two Float32 endpoints in [0, 1] can lose up to one unit in the last place when subtracted.
+const MIN_SPAN = GENERAL_DELTA - 2 ** -24;
 export const DARK_LIMIT = 0.8;
 export const RED_RATIO = 0.8;
 export const RED_UV_DELTA = 0.2;
@@ -408,7 +410,7 @@ export class FlashAnalyzer {
         if (d === 0) {
           if (v < lA[i]) lA[i] = v;
           if (v > lE[i]) lE[i] = v;
-          if (lE[i] - lA[i] >= GENERAL_DELTA) {
+          if (lE[i] - lA[i] >= MIN_SPAN) {
             if (v >= lE[i]) {
               lD[i] = 1; // rising from the low
             } else {
@@ -421,7 +423,7 @@ export class FlashAnalyzer {
           }
         } else if (d === 1) {
           if (v > lE[i]) lE[i] = v;
-          else if (lE[i] - v >= GENERAL_DELTA) {
+          else if (lE[i] - v >= MIN_SPAN) {
             lA[i] = lE[i];
             lE[i] = v;
             lD[i] = -1;
@@ -429,7 +431,7 @@ export class FlashAnalyzer {
           }
         } else {
           if (v < lE[i]) lE[i] = v;
-          else if (v - lE[i] >= GENERAL_DELTA) {
+          else if (v - lE[i] >= MIN_SPAN) {
             lA[i] = lE[i];
             lE[i] = v;
             lD[i] = 1;
@@ -439,7 +441,7 @@ export class FlashAnalyzer {
         if (lD[i] !== 0 && lC[i] === 0) {
           const span = lD[i] === 1 ? lE[i] - lA[i] : lA[i] - lE[i];
           const darker = lD[i] === 1 ? lA[i] : lE[i];
-          if (span >= GENERAL_DELTA && darker < darkLimit) {
+          if (span >= MIN_SPAN && darker < darkLimit) {
             lC[i] = 1;
             gen.push(i, f);
             gen.net[block] += lD[i];
