@@ -446,3 +446,24 @@ test('the red tracker counts what a tracker that keeps every state counts', () =
   }
   assert.deepEqual(wrong, []);
 });
+
+test('two flashing strips fit in one field starting halfway between block rows', () => {
+  const width = 172, height = 260;
+  const on = new Uint8Array(width * height * 3);
+  for (const y of [2, 194]) on.fill(255, y * width * 3, (y + 64) * width * 3);
+  const off = new Uint8Array(on.length);
+  const a = new FlashAnalyzer({ width, height, format: 'rgb', fps: 24 });
+  for (let i = 0; i < 24; i++) a.push(Math.floor(i / 3) % 2 ? on : off);
+  // Directly count the lit pixels at every possible vertical field position.
+  let best = 0;
+  for (let top = 0; top + 256 <= height; top++) {
+    let area = 0;
+    for (let p = top * width; p < (top + 256) * width; p++) if (on[3 * p]) area++;
+    best = Math.max(best, area);
+  }
+  const r = a.finish();
+  assert.equal(best, 22016);
+  assert.equal(r.general.maxAreaOverRate, best);
+  assert.equal(r.wcag231, 'fail');
+  assert.equal(r.worstWindows[0].region.y, 2);
+});
