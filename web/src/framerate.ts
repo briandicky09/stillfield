@@ -224,6 +224,7 @@ async function webmFastest(blob: Blob): Promise<number> {
   let scale = 1e6; // nanoseconds in a tick
   let cluster = 0;
   let number = 0;
+  let isVideo = false;
   let video = -1;
   const times: number[] = [];
   for (let p = 0; p < blob.size; ) {
@@ -240,9 +241,15 @@ async function webmFastest(blob: Blob): Promise<number> {
     if (size.value <= 8) for (let i = 0; i < size.value; i++) v = v * 256 + buf[start + i];
     if (id.value === TIMESTAMP_SCALE) scale = v;
     else if (id.value === CLUSTER_TIME) cluster = v;
-    else if (id.value === TRACK_NUMBER) number = v;
-    else if (id.value === TRACK_TYPE && v === 1 && video < 0) video = number;
-    else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+    else if (id.value === TRACK_ENTRY) {
+      number = 0;
+      isVideo = false;
+    } else if (id.value === TRACK_NUMBER || id.value === TRACK_TYPE) {
+      // Either field can come first within a TrackEntry.
+      if (id.value === TRACK_NUMBER) number = v;
+      else isVideo = v === 1;
+      if (isVideo && number && video < 0) video = number;
+    } else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
       const track = vint(buf, start, false);
       if (track && track.value === video) times.push(cluster + (((buf[start + track.len] << 24) | (buf[start + track.len + 1] << 16)) >> 16));
     }
