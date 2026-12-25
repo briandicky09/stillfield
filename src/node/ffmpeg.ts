@@ -182,6 +182,8 @@ export interface DecodeStatus {
   lastT: number;
   /** Whether a constant-rate encode would change frame placement or the final hold. */
   variableTiming?: boolean;
+  /** A frame at or beyond this limit was left out, even if the file stated no duration. */
+  cappedAt?: number;
   /**
    * End of the last frame read (its timestamp plus its own duration, from showinfo), or null when ffmpeg did not
    * give the duration (ffmpeg before 5.0, or a frame without one).
@@ -237,7 +239,6 @@ export async function* decodeVideo(
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
   args.push('-i', file);
-  if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
     '-map', `0:${info.streamIndex}`,
     '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
@@ -303,6 +304,15 @@ export async function* decodeVideo(
       lastPts = t;
       if (firstPts === null) firstPts = t;
       const relative = t - firstPts;
+      // Read one frame past the limit so a recording with no stated length can still be
+      // distinguished from one that ended naturally. Measure from the first video frame.
+      if (opts.maxSeconds && relative >= opts.maxSeconds) {
+        status.cappedAt = opts.maxSeconds;
+        p.kill();
+        p.stdout.destroy();
+        status.exitCode = await exit;
+        return;
+      }
       // Container clocks can round a genuinely constant cadence by one tick (notably 1 ms in Matroska).
       const tolerance = Math.max(1e-6, Math.min(timeBase, 0.001));
       const own = durations[index];

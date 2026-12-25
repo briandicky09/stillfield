@@ -84,11 +84,12 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
   const out: Reason[] = [];
   const st = src.status;
   const exp = src.expected;
-  if (exp?.capped && exp.duration !== null) {
+  const cap = st?.cappedAt ?? (exp?.capped ? exp.duration : null);
+  if (cap != null) {
     out.push({
       code: 'incomplete',
       level: 'warn',
-      message: `Only the first ${exp.duration} s were screened (a length limit was set); the rest of the file was not read.`,
+      message: `Only the first ${cap} s were screened (a length limit was set); the rest of the file was not read.`,
     });
   }
   if (st && st.errors.length) {
@@ -98,7 +99,7 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
       message: `ffmpeg reported damaged or missing data (${st.errors.length} message${st.errors.length === 1 ? '' : 's'}, first: ${st.errors[0]}); frames may be missing from the screen.`,
     });
   }
-  if (exp && !exp.capped) {
+  if (exp && cap == null) {
     // The end of what was read is the last frame's timestamp plus its own duration when ffmpeg gives it: a variable
     // frame rate file (a screen recording, a slideshow) can hold its last frame for seconds, far longer than the
     // average frame. Without that duration, one average frame is assumed.
