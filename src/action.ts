@@ -13,7 +13,7 @@ const env = (k: string, d = '') => (process.env[k] ?? d).trim();
 /** Changed paths, NUL separated and unquoted (git quotes names with non ASCII bytes otherwise). */
 function gitDiff(args: string[]): string[] {
   const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMR', ...args];
-  const r = spawnSync('git', full, { encoding: 'utf8' });
+  const r = spawnSync('git', full, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${full.join(' ')} failed: ${r.stderr.trim()}`);
   return r.stdout.split('\0').filter(Boolean);
 }
@@ -23,6 +23,23 @@ function fetchCommit(sha: string): void {
   if (spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`]).status === 0) return;
   const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', sha], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`The commit before this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
+}
+
+/** The first parent of a pushed commit, or the empty tree when it has none. */
+function parentOf(sha: string): string {
+  const raw = () => spawnSync('git', ['cat-file', 'commit', sha], { encoding: 'utf8' });
+  const has = (rev: string) => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`]).status === 0;
+  let commit = raw();
+  // Only the header counts: a message can hold a line that starts with "parent" too.
+  const firstParent = () => /^parent ([0-9a-f]+)$/m.exec(commit.stdout.split('\n\n', 1)[0])?.[1];
+  let parent = firstParent();
+  if (commit.status !== 0 || (parent && !has(parent))) {
+    const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=2', 'origin', sha], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`The first commit of this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
+    commit = raw();
+    parent = firstParent();
+  }
+  return parent ?? spawnSync('git', ['hash-object', '-t', 'tree', '--stdin'], { input: '', encoding: 'utf8' }).stdout.trim();
 }
 
 /** Media files changed by this pull request or push. */
@@ -36,6 +53,10 @@ export function changedFiles(exts: Set<string>): string[] {
   } else if (payload.before && !/^0+$/.test(payload.before)) {
     fetchCommit(payload.before);
     files = gitDiff([payload.before, payload.after ?? 'HEAD']);
+  } else if (payload.commits?.length) {
+    // A new branch has no commit before the push, so everything since the parent of its first new commit counts.
+    // A tag, or a branch without new commits, lists none: its last commit is screened below.
+    files = gitDiff([parentOf(payload.commits[0].id), 'HEAD']);
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);
   }
