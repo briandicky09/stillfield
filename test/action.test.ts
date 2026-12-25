@@ -204,6 +204,44 @@ test('a push of several commits screens all of them from a checkout with fetch-d
   assert.equal(r.code, 1);
 });
 
+test('a new branch push screens media from every commit, not only the last one', async () => {
+  const dir = join(OUT, 'action-new-branch');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const g = (...a: string[]) => {
+    const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  g('init', '-q');
+  g('config', 'user.email', 'test@example.invalid');
+  g('config', 'user.name', 'test');
+  writeFileSync(join(dir, 'base.txt'), 'base');
+  g('add', '.');
+  g('commit', '-qm', 'base');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), join(dir, 'first.gif'));
+  g('add', '.');
+  g('commit', '-qm', 'add failing media');
+  const first = g('rev-parse', 'HEAD');
+  writeFileSync(join(dir, 'second.txt'), 'not media');
+  g('add', '.');
+  g('commit', '-qm', 'add text');
+  const after = g('rev-parse', 'HEAD');
+  const event = join(dir, 'event.json');
+  writeFileSync(event, JSON.stringify({
+    before: '0000000000000000000000000000000000000000',
+    after,
+    commits: [
+      { id: first, added: ['first.gif'], modified: [], removed: [] },
+      { id: after, added: ['second.txt'], modified: [], removed: [] },
+    ],
+  }));
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL first\.gif/);
+  assert.doesNotMatch(r.stdout, /PASS first\.gif/);
+});
+
 test('unreadable files appear in the summary without counting as screened', () => {
   const dir = join(OUT, 'action-broken');
   mkdirSync(dir, { recursive: true });

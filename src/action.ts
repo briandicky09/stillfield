@@ -36,6 +36,13 @@ export function changedFiles(exts: Set<string>): string[] {
   } else if (payload.before && !/^0+$/.test(payload.before)) {
     fetchCommit(payload.before);
     files = gitDiff([payload.before, payload.after ?? 'HEAD']);
+  } else if (payload.before && /^0+$/.test(payload.before) && Array.isArray(payload.commits)) {
+    // A new branch has no before commit to diff. The event lists the paths in every pushed commit, not just HEAD's.
+    const pushed: string[] = payload.commits.flatMap((c: { added?: string[]; modified?: string[] }) => [
+      ...(c.added ?? []),
+      ...(c.modified ?? []),
+    ]);
+    files = [...new Set(pushed)];
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);
   }
