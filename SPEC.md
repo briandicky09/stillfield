@@ -132,10 +132,11 @@ blinking detail does not trigger it.
    When the signal reverses by 0.1 or more from the running extreme, that extreme is confirmed and a new leg
    starts. Small wobbles under 0.1 never start a leg; slow fades are one leg each.
 3. **Red transitions**, per cell. Each state is either saturated red (R/(R+G+B) >= 0.8, linear, above the black
-   floor) or other. The tracker keeps an extreme for each side: the most saturated red of the current red run
-   (farthest from D65 in u'v') and the other state farthest from that red. A transition is counted when the colour
-   crosses to the other side and its u'v' distance from that side's extreme is more than 0.2; then the sides
-   swap. So a red flash that starts from a pink in between (within 0.2 of both red and grey) and smooth multi frame
+   floor) or other. A transition is counted when the colour is
+   more than 0.2 in u'v' from any state of the other side seen since the last counted transition, and counted
+   transitions swap sides. When a second passes without one, the next can go either way. The tracker keeps the
+   outermost states of each side in 8 directions instead of all of them, so a pair up to 0.2019 apart (0.9 %) can
+   be overlooked. So a red flash that starts from a pink in between (within 0.2 of both red and grey) and smooth multi frame
    red fades are both counted (proof clips `fail-red-pink-start`, `fail-red-smooth-4hz`).
 4. **Counting.** Each cell keeps the timestamps of its recent transitions. Time is the frame timestamp in seconds
    (variable frame rate is fine). A cell's count at time t is the number of its transitions with timestamp in

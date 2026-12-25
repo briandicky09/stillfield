@@ -95,3 +95,12 @@ test('a WebM with short frames between long ones is not taken for its average ra
   const steady = await detectFrameRate(file(Array.from({ length: 60 }, (_, i) => Math.round(((i ^ 1) * 1000) / 45)), 1 / 45));
   assert.equal(steady!.maxFps, steady!.fps);
 });
+
+test('fragmented MP4 with samples in the movie box still has unknown frame rate', async () => {
+  // Without empty_moov, the sample table describes only the first group of pictures.
+  // The first second plays at 24 fps and the rest at 48 fps.
+  const file = make('rate-frag-initial.mp4', '48', [
+    '-vf', 'setpts=N+min(N\\,24)', '-vsync', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
+  ]);
+  assert.equal(await detectFrameRate(await openAsBlob(file)), null);
+});

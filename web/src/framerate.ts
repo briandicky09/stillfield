@@ -86,6 +86,9 @@ function pace(entries: { count: number; delta: number }[], second: number): { ty
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
 export function mp4Rate(moov: Uint8Array): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
+  // A movie-extends box marks a fragmented MP4. Its movie box can still hold an initial sample table, but that table
+  // describes only the initial samples, not the frames in the fragments, so it cannot give the rate of the whole file.
+  if (child(moov, top, 'mvex')) return null;
   for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
     const mdia = child(moov, trak, 'mdia');
     if (!mdia) continue;
