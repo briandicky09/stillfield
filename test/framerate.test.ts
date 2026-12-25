@@ -104,3 +104,11 @@ test('fragmented MP4 with samples in the movie box still has unknown frame rate'
   ]);
   assert.equal(await detectFrameRate(await openAsBlob(file)), null);
 });
+
+test('three brief frames count even with other short frames between them', () => {
+  // A 25 fps clip with four 10 ms flashes. The 25 ms frames are also under
+  // two thirds of the median but should not hide the faster flashes.
+  const rate = mp4Rate(movie([...Array(32).fill(40), ...Array(4).fill([10, 40, 25, 40]).flat()]))!;
+  assert.equal(rate.fps, 25);
+  assert.equal(rate.maxFps, 100);
+});
