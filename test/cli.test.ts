@@ -208,3 +208,27 @@ test('--fix rejects folders, PNGs, local pages and file URLs before screening', 
     assert.match(r.stderr, /--fix works on video files and GIFs/);
   }
 });
+
+test('batch --fix cannot replace a later input before screening it', async () => {
+  const first = join(OUT, 'batch.gif');
+  const second = join(OUT, 'batch.reduced.gif');
+  writeFileSync(first, readFileSync(await writeClip('pass-full-2hz', '.gif')));
+  const original = readFileSync(await writeClip('fail-full-4hz', '.gif'));
+  writeFileSync(second, original);
+  const r = runCli([first, second, '--fix']);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.ok(readFileSync(second).equals(original));
+});
+
+test('report paths cannot overwrite inputs or each other', async () => {
+  const file = join(OUT, 'reports.gif');
+  const bytes = readFileSync(await writeClip('pass-full-2hz', '.gif'));
+  writeFileSync(file, bytes);
+  for (const flag of ['--out', '--sarif']) {
+    assert.equal(runCli([file, flag, file]).code, 2);
+    assert.ok(readFileSync(file).equals(bytes));
+  }
+  const out = join(OUT, 'both.json');
+  assert.equal(runCli([file, '--out', out, '--sarif', out]).code, 2);
+});

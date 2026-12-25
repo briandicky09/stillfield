@@ -7,8 +7,8 @@ import { formatText } from './core/format.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
-import { fix, screen, toSarif } from './node/screen.ts';
-import { parseDisplay } from './node/sources.ts';
+import { defaultFixPath, fix, sameFile, screen, toSarif } from './node/screen.ts';
+import { isUrl, parseDisplay } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
 Screens video, GIFs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
@@ -111,6 +111,18 @@ async function main(argv: string[]): Promise<number> {
   if (fixOut !== undefined && !values.fix) throw new Error('--fix-out only names the file; add --fix to write it');
   if (values.fix && fixOut && inputs.length > 1) {
     throw new Error('--fix-out names one file; with several inputs leave it out (each gets <name>.reduced next to it)');
+  }
+  // A glob can include an earlier export. Check the whole batch before the
+  // first write, while every input still names the file the user supplied.
+  const reserved = inputs.filter((input) => !isUrl(input));
+  const outputs = values.fix ? reserved.map((input) => fixOut ?? defaultFixPath(input)) : [];
+  if (values.out) outputs.push(values.out);
+  if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  for (const output of outputs) {
+    if (reserved.some((path) => sameFile(output, path))) {
+      throw new Error(`refusing to overwrite an input or another output with ${output}`);
+    }
+    reserved.push(output);
   }
   const opts = {
     display: parseDisplay(values.display ?? values.viewport),
