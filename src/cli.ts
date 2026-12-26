@@ -40,7 +40,7 @@ Options
   --red-floor <n>        linear R+G+B under which colours count as black for the red test (default 0.01)
   --strict               exit 1 on warnings too
   --no-color             plain text
-  -q, --quiet            print only the verdict line
+  -q, --quiet            print only the verdict line (with --fix, for both files)
   -h, --help             this help
   -v, --version          version
 
