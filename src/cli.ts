@@ -40,7 +40,7 @@ Options
   --red-floor <n>        linear R+G+B under which colours count as black for the red test (default 0.01)
   --strict               exit 1 on warnings too
   --no-color             plain text
-  -q, --quiet            print only the verdict line
+  -q, --quiet            print only the verdict line (with --fix, for both files)
   -h, --help             this help
   -v, --version          version
 
@@ -82,7 +82,7 @@ function realFolder(path: string): string {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals: inputs } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
@@ -117,7 +117,6 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const fixOut = values['fix-out'];
-  const inputs = [...positionals];
   if (!inputs.length) {
     console.error(HELP);
     return 2;
