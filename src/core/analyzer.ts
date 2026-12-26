@@ -710,7 +710,7 @@ export class FlashAnalyzer {
     const kind = ch.kind;
     this.track(ch, `${kind}-flash`, rate >= FAIL_TRANSITIONS, 'fail', time, peak);
     this.track(ch, `${kind}-at-limit`, rate === LIMIT_TRANSITIONS, 'warn', time, peak);
-    this.track(ch, `${kind}-near-area`, rate < FAIL_TRANSITIONS && area7 > 0.8 * limit, 'warn', time, {
+    this.track(ch, `${kind}-near-area`, rate < FAIL_TRANSITIONS && area7 > 0 && area7 >= 0.8 * limit, 'warn', time, {
       ...peak,
       rect: rect7,
     });

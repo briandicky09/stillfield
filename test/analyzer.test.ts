@@ -511,3 +511,19 @@ test('a luminance change of exactly 0.1 counts in both directions', () => {
   assert.equal(screen(0.4, 0.5), 'fail');
   assert.equal(screen(0.7, 0.6), 'fail');
 });
+
+test('fast flashing at exactly 80 percent of the area limit warns', () => {
+  const screen = (width: number) => {
+    const a = new FlashAnalyzer({ width: 100, height: 100, format: 'rgb', areaRule: 'frame', fps: 24 });
+    const on = new Uint8Array(100 * 100 * 3);
+    for (let y = 0; y < 100; y++) on.fill(255, 300 * y, 300 * y + width * 3);
+    const off = new Uint8Array(on.length);
+    for (let i = 0; i < 8; i++) a.push(i % 2 ? on : off);
+    return a.finish();
+  };
+  assert.equal(screen(18).verdict, 'pass');
+  const report = screen(20);
+  assert.equal(report.general.maxAreaRatio, 0.8);
+  assert.equal(report.verdict, 'warn');
+  assert.ok(report.reasons.some((r) => r.code === 'general-near-area'));
+});
