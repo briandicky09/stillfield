@@ -1,7 +1,12 @@
 // Drive the page's file input and the real worker handler in Node, stopping before canvas rendering.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import omggif from 'omggif';
+import { OUT } from './helpers.ts';
+import { screen } from '../src/node/screen.ts';
 import type { FromWorker, ToWorker } from '../web/src/protocol.ts';
 
 const file = Object.assign(new EventTarget(), { files: [] as File[] });
@@ -23,7 +28,14 @@ Object.assign(globalThis, {
   window: { addEventListener() {}, matchMedia: () => ({ matches: false }) },
   document: {
     body: element,
-    getElementById: (id: string) => id === 'file' ? file : id === 'cancel' ? cancel : id === 'area' ? { value: 'wcag' } : element,
+    getElementById: (id: string) => {
+      if (id === 'file') return file;
+      if (id === 'cancel') return cancel;
+      if (id === 'area') return { value: 'wcag' };
+      if (id === 'fps') return { value: 'auto' };
+      if (id === 'display') return { value: 'native' };
+      return element;
+    },
   },
   Worker: class {
     postMessage(data: ToWorker) { scope.onmessage!({ data }); }
@@ -32,6 +44,52 @@ Object.assign(globalThis, {
 });
 await import('../web/src/worker.ts');
 await import('../web/src/main.ts');
+
+test('a short final video picture still counts toward the flash limit', async () => {
+  const path = join(OUT, 'short-last-picture.mp4');
+  // Seven 100 ms holds, then one 10 ms hold. The last change makes the screen fail.
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i',
+    'color=black:s=160x160:r=100,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128,setpts=10*N',
+    '-frames:v', '8', '-fps_mode', 'passthrough', '-c:v', 'libx264', '-bf', '0', path]);
+  const direct = await screen(path, { display: 'native' });
+  assert.equal(direct.verdict, 'fail');
+  assert.equal(direct.media.duration, 0.71);
+  // Emulate seeking on the known picture boundaries. The page reads the real MP4 timing.
+  class Video extends EventTarget {
+    videoWidth = 160;
+    videoHeight = 160;
+    duration = direct.media.duration;
+    picture = 0;
+    set currentTime(t: number) {
+      this.picture = Math.floor(t * 10);
+      queueMicrotask(() => this.dispatchEvent(new Event('seeked')));
+    }
+    removeAttribute() {}
+    load() {}
+  }
+  const video = new Video();
+  Object.assign(document, { createElement: () => {
+    queueMicrotask(() => video.dispatchEvent(new Event('loadeddata')));
+    return video;
+  } });
+  Object.assign(globalThis, { OffscreenCanvas: class {
+    getContext() { return this; }
+    fillRect() {}
+    drawImage() {}
+    getImageData() {
+      const data = new Uint8ClampedArray(160 * 160 * 4).fill(video.picture % 2 ? 255 : 0);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+      return { data };
+    }
+  } });
+  file.files = [new File([readFileSync(path)], 'short.mp4')];
+  result = Promise.withResolvers();
+  file.dispatchEvent(new Event('change'));
+  const { before } = await result.promise;
+  assert.equal(before.verdict, direct.verdict);
+  assert.equal(before.media.frames, 8);
+  assert.equal(before.media.duration, direct.media.duration);
+});
 
 test('replacing a video still waiting for its first picture releases its URL', async () => {
   const videos: { src: string }[] = [];

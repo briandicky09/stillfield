@@ -252,13 +252,14 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     runJob(signal, async (w) => {
       try {
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
-        const n = Math.floor(total * fps + 1e-6);
+        // The final picture can be shorter than a sampling interval.
+        const n = Math.max(1, Math.ceil(total * fps - 1e-6));
         for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           const t = i / fps;
-          const end = Number.isFinite(v.duration) ? v.duration : total;
-          if (!lengthKnown && t >= end) break;
-          const target = Math.min(end - 1e-3, t + 0.5 / fps);
+          const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
+          if (t >= end) break;
+          const target = t + Math.min(end - t, 1 / fps) / 2;
           v.currentTime = target;
           await waitFor('seeked');
           if (signal.aborted) return;
@@ -270,7 +271,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
         }
-        post(w, { type: 'end' });
+        post(w, { type: 'end', endTime: lengthKnown ? total : undefined });
       } finally {
         if (!signal.aborted) release();
       }
