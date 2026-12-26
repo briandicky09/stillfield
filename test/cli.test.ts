@@ -1,7 +1,7 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -379,4 +379,15 @@ test('a video name starting with a dash after -- is a filename', async () => {
   const report = JSON.parse(r.stdout);
   assert.equal(report.media.source, name);
   assert.equal(report.verdict, 'fail');
+});
+
+test('--fix writes into a folder that starts with a dash', async () => {
+  const dir = '-flash folder';
+  mkdirSync(join(OUT, dir), { recursive: true });
+  for (const ext of ['.mp4', '.gif'] as const) {
+    writeFileSync(join(OUT, dir, `clip${ext}`), readFileSync(await writeClip('fail-full-4hz', ext)));
+    const r = spawnSync(process.execPath, [CLI, '--fix', '--json', '--', `${dir}/clip${ext}`], { cwd: OUT, encoding: 'utf8' });
+    assert.notEqual(r.status, 2, r.stderr);
+    assert.ok(existsSync(join(OUT, dir, `clip.reduced${ext}`)), r.stderr);
+  }
 });
