@@ -528,6 +528,18 @@ test('fast flashing at exactly 80 percent of the area limit warns', () => {
   assert.ok(report.reasons.some((r) => r.code === 'general-near-area'));
 });
 
+test('exactly 80 percent also warns at an odd frame size', () => {
+  // The area is a sum of cells that are not a whole number of pixels here.
+  const a = new FlashAnalyzer({ width: 101, height: 89, format: 'rgb', areaRule: 'frame', fps: 24 });
+  const on = new Uint8Array(101 * 89 * 3);
+  on.fill(255, 0, 101 * 17 * 3);
+  const off = new Uint8Array(on.length);
+  for (let i = 0; i < 8; i++) a.push(i % 2 ? on : off);
+  const report = a.finish();
+  assert.equal(report.general.maxAreaRatio, 0.8);
+  assert.equal(report.verdict, 'warn');
+});
+
 test('failure duration starts at the seventh transition and ends when the first expires', () => {
   const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
   for (let i = 0; i <= 6; i++) a.push([i % 2], i / 10);
