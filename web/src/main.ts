@@ -265,9 +265,13 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (signal.aborted) return;
   const gif = decodeGif(bytes);
+  if (!gif.frames.length) throw new Error('The GIF has no pictures to screen.');
   const seq = loopGifFrames(gif);
+  // The worker knows the exact end time, so it does not need the helper's final hold marker.
+  if (gif.frames.length > 1) seq.pop();
   const display = displayFor(s.display, gif.width, gif.height, 'gif');
-  const total = seq[seq.length - 1]?.t ?? 0;
+  const total = gif.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / gif.frames.length);
+  const fps = seq.length / total;
   const notes: string[] = [];
   if (gif.loopCount !== null && gif.frames.length > 1) notes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (gif.delayClamped) notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
@@ -277,14 +281,14 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
     : [];
   if (gif.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
   runJob(signal, async (w) => {
-    post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps: 30, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
+    post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
     for (let i = 0; i < seq.length; i++) {
       if (signal.aborted) return;
       const copy = gif.frames[seq[i].frame].slice();
       post(w, { type: 'frame', data: copy.buffer, t: seq[i].t }, [copy.buffer]);
       if (i % 30 === 29) await new Promise((r) => setTimeout(r, 0));
     }
-    post(w, { type: 'end' });
+    post(w, { type: 'end', endTime: total });
   }, name, false, total);
 }
 
