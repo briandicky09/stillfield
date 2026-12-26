@@ -527,3 +527,18 @@ test('fast flashing at exactly 80 percent of the area limit warns', () => {
   assert.equal(report.verdict, 'warn');
   assert.ok(report.reasons.some((r) => r.code === 'general-near-area'));
 });
+
+test('failure duration starts at the seventh transition and ends when the first expires', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
+  for (let i = 0; i <= 6; i++) a.push([i % 2], i / 10);
+  a.push([1], 0.9);
+  // The first transition at 0.1 s expires at 1.1 s during the final hold.
+  assert.equal(a.finish(2).general.failSeconds, 0.2);
+});
+
+test('red failure time includes the last hold only while seven changes remain', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', areaRule: 'frame', sampled: false });
+  for (let i = 0; i <= 9; i++) a.push(i % 2 ? [255, 0, 0] : [0, 0, 0], i / 10);
+  // The interval starts at 0.7 s. Nine transitions fall to six at 1.3 s.
+  assert.equal(a.finish(2).red.failSeconds, 0.6);
+});

@@ -512,9 +512,8 @@ export class FlashAnalyzer {
 
     if (gen.maxLevel > gen.peakCell) gen.peakCell = gen.maxLevel;
     if (doRed && red.maxLevel > red.peakCell) red.peakCell = red.maxLevel;
-    const dt = f === 0 ? 1 / this.opts.fps : time - prevT;
-    const g = this.evaluate(gen, this.generalWindows, time, dt);
-    const r = doRed ? this.evaluate(red, this.redWindows, time, dt) : { rate: 0, area7: 0, spatialRate: 0, spatialArea: 0 };
+    const g = this.evaluate(gen, this.generalWindows, time);
+    const r = doRed ? this.evaluate(red, this.redWindows, time) : { rate: 0, area7: 0, spatialRate: 0, spatialArea: 0 };
     this.last = {
       t: time,
       generalRate: g.rate,
@@ -647,7 +646,7 @@ export class FlashAnalyzer {
     return out;
   }
 
-  private evaluate(ch: Channel, win: Windows, time: number, dt: number): { rate: number; area7: number; spatialRate: number; spatialArea: number } {
+  private evaluate(ch: Channel, win: Windows, time: number): { rate: number; area7: number; spatialRate: number; spatialArea: number } {
     const limit = this.areaLimit;
     const nB = this.bW * this.bH;
     const cum = this.cum;
@@ -697,7 +696,6 @@ export class FlashAnalyzer {
       ch.worstTime = time;
     }
     if (rate >= FAIL_TRANSITIONS) {
-      ch.failSeconds += dt;
       if (area7 > ch.maxAreaOverRate) {
         ch.maxAreaOverRate = area7;
         ch.worstTime = time;
@@ -718,32 +716,43 @@ export class FlashAnalyzer {
     return { rate, area7, spatialRate: whole.rate, spatialArea: whole.area };
   }
 
+  private stillOverLimit(ch: Channel, stamp: number, level: number): boolean {
+    this.cum.fill(0);
+    let total = 0;
+    for (let i = 0; i < this.nCells; i++) {
+      if (ch.expire(i, this.times, stamp + EPS) < level) continue;
+      const x = Math.floor((i % this.gridW) / BLOCK_CELLS);
+      const y = Math.floor(i / this.gridW / BLOCK_CELLS);
+      this.cum[y * this.bW + x]++;
+      total++;
+    }
+    return total * this.cellArea > this.areaLimit &&
+      this.windowMax({ x: 0, y: 0 }, ch.count, level, total) > this.areaLimit;
+  }
+
   // Between pictures the rate can only drop, when a transition turns one second old.
   // Check those instants before adding the new picture. At steady frame rates they
   // coincide with picture boundaries, so no extra area searches are needed.
   private extendThrough(ch: Channel, start: number, time: number): void {
     if (!ch.extendedPeak) return;
     let end = time;
+    let failEnd = ch.extendedPeak.rate >= FAIL_TRANSITIONS ? time : start;
     while (ch.nextExpiry < this.frame) {
       const stamp = this.times[ch.nextExpiry];
       if (stamp + 1 >= time - EPS) break;
       ch.nextExpiry++;
       if (stamp + 1 <= start + EPS) continue;
-      this.cum.fill(0);
-      let total = 0;
-      for (let i = 0; i < this.nCells; i++) {
-        if (ch.expire(i, this.times, stamp + EPS) < EXTENDED_TRANSITIONS) continue;
-        const x = Math.floor((i % this.gridW) / BLOCK_CELLS);
-        const y = Math.floor(i / this.gridW / BLOCK_CELLS);
-        this.cum[y * this.bW + x]++;
-        total++;
+      if (failEnd === time) {
+        // While seven transitions still qualify, four qualify too.
+        if (this.stillOverLimit(ch, stamp, FAIL_TRANSITIONS)) continue;
+        failEnd = stamp + 1;
       }
-      if (total * this.cellArea <= this.areaLimit ||
-          this.windowMax({ x: 0, y: 0 }, ch.count, EXTENDED_TRANSITIONS, total) <= this.areaLimit) {
+      if (!this.stillOverLimit(ch, stamp, EXTENDED_TRANSITIONS)) {
         end = stamp + 1;
         break;
       }
     }
+    ch.failSeconds += failEnd - start;
     const q = ch.extendedQueue;
     q.push({ t: end, dt: end - start });
     ch.extendedSum += end - start;
