@@ -82,7 +82,7 @@ function realFolder(path: string): string {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
+  const { values, positionals: inputs } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
@@ -117,7 +117,6 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const fixOut = values['fix-out'];
-  const inputs = [...positionals];
   if (!inputs.length) {
     console.error(HELP);
     return 2;
