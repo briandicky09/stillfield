@@ -101,3 +101,13 @@ test('a local page that navigates elsewhere keeps the folder of the page given',
   assert.ok(rep.reasons.some((x) => /not read/.test(x.message) && /anim\.gif/.test(x.message) && /outside/.test(x.message)), msgs(rep));
   assert.ok(!rep.reasons.some((x) => /animated image/.test(x.message)), msgs(rep));
 });
+
+test('an iframe added and removed during capture leaves a coverage warning', () => {
+  const r = short(page('temporary-frame', `<script>
+    const frame = document.createElement('iframe');
+    setTimeout(() => document.body.append(frame), 400);
+    setTimeout(() => frame.remove(), 1100);
+  </script>`));
+  assert.equal(r.complete, false, msgs(r));
+  assert.ok(r.reasons.some((x) => x.code === 'uncontrolled-content' && /iframe/.test(x.message)), msgs(r));
+});

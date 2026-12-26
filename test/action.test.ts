@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OUT, writeClip, writeSpatialClip } from './helpers.ts';
 
@@ -274,4 +274,38 @@ test('a changed clip missing from the checkout counts as not screened', () => {
   const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', INPUT_PATHS: '' });
   assert.equal(r.code, 2, r.summary);
   assert.match(r.summary, /added\.mp4.*NOT SCREENED/);
+});
+
+test('a flashing GIF replacing a symlink is changed media', async () => {
+  const dir = join(OUT, 'action-type-change');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git('init', '-q');
+  const path = join(dir, 'banner.gif');
+  symlinkSync('old.gif', path);
+  git('add', '.');
+  git('commit', '-qm', 'link');
+  rmSync(path);
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), path);
+  git('add', '.');
+  git('commit', '-qm', 'replace link with clip');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.summary);
+  assert.match(r.stdout, /FAIL banner\.gif/);
+});
+
+test('a SARIF destination cannot replace screened media', async () => {
+  const dir = join(OUT, 'action-report-collision');
+  mkdirSync(dir, { recursive: true });
+  const bytes = readFileSync(await writeClip('pass-full-2hz', '.gif'));
+  const file = join(dir, 'banner.gif');
+  writeFileSync(file, bytes);
+  const r = runAction(dir, { INPUT_PATHS: 'banner.gif', INPUT_SARIF: file });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /overwrite/);
+  assert.deepEqual(readFileSync(file), bytes);
 });

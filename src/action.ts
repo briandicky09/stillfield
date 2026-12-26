@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { extname } from 'node:path';
 import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
-import { screen, toSarif } from './node/screen.ts';
+import { sameFile, screen, toSarif } from './node/screen.ts';
 import { parseDisplay } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
@@ -12,7 +12,7 @@ const env = (k: string, d = '') => (process.env[k] ?? d).trim();
 
 /** Changed paths, NUL separated and unquoted (git quotes names with non ASCII bytes otherwise). */
 function gitDiff(args: string[]): string[] {
-  const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMR', ...args];
+  const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMRT', ...args];
   const r = spawnSync('git', full, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${full.join(' ')} failed: ${r.stderr.trim()}`);
   return r.stdout.split('\0').filter(Boolean);
@@ -92,6 +92,7 @@ async function main(): Promise<number> {
   if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
   const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts);
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
+  if (files.some((file) => sameFile(file, sarifPath))) throw new Error(`refusing to overwrite an input with ${sarifPath}`);
   const reports: Report[] = [];
   const rows: string[] = [];
   let errors = 0;

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
 import { VERSION } from './core/analyzer.ts';
@@ -61,6 +63,24 @@ function num(name: string, v: string | undefined, positive = false): number | un
   return n;
 }
 
+// New outputs have no inode yet. Resolve their containing folders and
+// follow any dangling links before comparing the names we plan to create.
+function destination(path: string): string {
+  const seen = new Set<string>();
+  while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (seen.has(path)) throw new Error(`circular output link: ${path}`);
+    seen.add(path);
+    path = resolve(realFolder(path), readlinkSync(path));
+  }
+  return join(realFolder(path), basename(path));
+}
+
+/** The folder of a path without links. One that does not exist is reported later, for its own input only. */
+function realFolder(path: string): string {
+  const folder = dirname(path);
+  return existsSync(folder) ? realpathSync.native(folder) : resolve(folder);
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -116,12 +136,25 @@ async function main(argv: string[]): Promise<number> {
   // first write, while every input still names the file the user supplied.
   const reserved = inputs.filter((input) => !isUrl(input));
   const outputs = values.fix ? reserved.map((input) => fixOut ?? defaultFixPath(input)) : [];
+  // A local page can be given as a file URL. It is still an input even
+  // when --fix rejects it and the command writes an empty report.
+  for (const input of inputs) {
+    if (!/^file:\/\//i.test(input)) continue;
+    try {
+      reserved.push(fileURLToPath(input));
+    } catch {
+      // Not a file on this computer. The input itself reports that below.
+    }
+  }
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  const destinations = new Set<string>();
   for (const output of outputs) {
-    if (reserved.some((path) => sameFile(output, path))) {
+    const dest = outputs.length > 1 ? destination(output) : output;
+    if (destinations.has(dest) || reserved.some((path) => sameFile(output, path))) {
       throw new Error(`refusing to overwrite an input or another output with ${output}`);
     }
+    destinations.add(dest);
     reserved.push(output);
   }
   const opts = {
@@ -173,7 +206,7 @@ async function main(argv: string[]): Promise<number> {
                   'Have it reviewed before use, frame by frame or by someone who is not photosensitive; this is not a certification.',
           );
         }
-        reports.push(res.after);
+        reports.push(res.before, res.after);
       } else {
         report = await screen(input, opts);
         reports.push(report);
@@ -216,10 +249,16 @@ function quietLine(r: Report): string {
   return `${r.verdict.toUpperCase()} ${r.media.source}`;
 }
 
+// A pipe can still have a large JSON report queued when main returns.
+// Wait for both streams before exiting, without waiting on page timers.
+function exitAfterOutput(code: number): void {
+  process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
+}
+
 main(process.argv.slice(2)).then(
-  (c) => process.exit(c),
+  exitAfterOutput,
   (e) => {
     console.error(`stillfield: ${e instanceof Error ? e.message : e}`);
-    process.exit(2);
+    exitAfterOutput(2);
   },
 );
