@@ -47,7 +47,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
         }),
       });
       dark.report.media.notes.push(
-        'Also screened over #000000 because the GIF has transparent pixels and passed over white.',
+        'Over white the GIF passed. This report is about the second screen, over #000000.',
       );
       return { report: dark.report, variableTiming: dark.variableTiming };
     }

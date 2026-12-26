@@ -399,7 +399,7 @@ test('--fix reduces a transparent GIF that only flashes on dark backgrounds', { 
     ]),
   );
   const r = runCli([file, '--display', '200x200', '--fix', '--fix-out', out, '--json']);
-  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.code, 1, 'the code is about the input'); // the written file is checked below
   const res = JSON.parse(r.stdout);
   assert.equal(res.before.wcag231, 'fail');
   assert.ok(res.before.reasons.some((x: { code: string }) => x.code === 'flash-on-dark-background'));

@@ -199,7 +199,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   if (gif.delayClamped) {
     notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.');
   }
-  if (gif.transparent) notes.push('The GIF has transparent pixels; they were screened over the background colour (white unless --background is set).');
+  if (gif.transparent) notes.push(transparentNote('The GIF has', opts.background));
   const reasons: Reason[] = [];
   if (gif.truncated) {
     reasons.push({
