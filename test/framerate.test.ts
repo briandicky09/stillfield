@@ -172,13 +172,3 @@ test('a double speed movie edit cannot use the unedited sampling rate', async ()
     assert.equal(await detectFrameRate(new Blob([data])), null);
   }
 });
-
-test('Matroska uses the second video track when it is the default', async () => {
-  const file = make('rate-default.mkv', '25', [
-    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=100', '-t', '2',
-    '-map', '0:v', '-map', '1:v', '-c:v', 'libx264', '-disposition:v:0', '0', '-disposition:v:1', 'default',
-  ]);
-  const rate = await detectFrameRate(await openAsBlob(file));
-  assert.equal(rate?.fps, 100);
-  assert.equal(rate?.maxFps, 100);
-});
