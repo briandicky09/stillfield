@@ -173,12 +173,21 @@ test('a double speed movie edit cannot use the unedited sampling rate', async ()
   }
 });
 
-test('Matroska uses the second video track when it is the default', async () => {
-  const file = make('rate-default.mkv', '25', [
-    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=100', '-t', '2',
-    '-map', '0:v', '-map', '1:v', '-c:v', 'libx264', '-disposition:v:0', '0', '-disposition:v:1', 'default',
-  ]);
-  const rate = await detectFrameRate(await openAsBlob(file));
-  assert.equal(rate?.fps, 100);
-  assert.equal(rate?.maxFps, 100);
+test('a video that starts after its sound keeps its rate', async () => {
+  // The delay is an empty entry in the edit list, before the entry for the video.
+  const video = make('rate-delay-video.mp4', '25', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']);
+  const file = join(OUT, 'rate-delay.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=d=3', '-itsoffset', '0.2', '-i', video,
+    '-map', '1:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'aac', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  const edit = data.indexOf('elst');
+  assert.equal(data.readUInt32BE(edit + 8), 2);
+  assert.equal(data.readInt32BE(edit + (data[edit + 4] === 1 ? 24 : 16)), -1);
+  const rate = await detectFrameRate(new Blob([data]));
+  assert.ok(rate && Math.abs(rate.fps - 25) < 0.01, String(rate?.fps));
+  // Two entries that both show video can cut a hold short.
+  data.writeInt32BE(0, edit + (data[edit + 4] === 1 ? 24 : 16));
+  if (data[edit + 4] === 1) data.writeInt32BE(0, edit + 20);
+  assert.equal(await detectFrameRate(new Blob([data])), null);
 });

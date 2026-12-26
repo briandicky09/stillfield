@@ -288,3 +288,13 @@ test('reports cannot replace a PNG sequence frame through a link', () => {
   assert.match(result.stderr, /refusing to overwrite/);
   assert.deepEqual(readFileSync(frame), original);
 });
+
+test('an input that cannot be found does not stop the others', async () => {
+  const good = await writeClip('fail-full-4hz', '.gif');
+  const missing = join(OUT, 'no-such-folder', 'clip.gif');
+  for (const args of [[good, missing, '--fix'], [good, 'file://elsewhere/page.html']]) {
+    const r = runCli([...args, '--no-color', '--display', '1024x768']);
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stdout, /FAIL/, r.stderr);
+  }
+});

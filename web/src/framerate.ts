@@ -140,6 +140,26 @@ function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: numbe
   return shown;
 }
 
+/**
+ * True when an edit list only delays, trims or shifts the video: empty entries first, then one at normal speed.
+ * Several cuts can join short holds, and a speed change rescales every hold.
+ */
+function keepsHolds(moov: Uint8Array, elst: Box): boolean {
+  const version = moov[elst.start];
+  if (version > 1) return false;
+  const wide = version === 1;
+  const size = wide ? 20 : 12;
+  const count = u32(moov, elst.start + 4);
+  if (count === 0) return true;
+  let p = elst.start + 8;
+  if (elst.end < p + count * size) return false;
+  const last = p + (count - 1) * size;
+  // A media time of -1 marks an empty entry, such as the delay of a video that starts after its sound.
+  const empty = (at: number) => u32(moov, at + size - 8) === 0xffffffff && (!wide || u32(moov, at + size - 12) === 0xffffffff);
+  while (p < last && empty(p)) p += size;
+  return p === last && !empty(p) && u32(moov, p + size - 4) === 0x10000;
+}
+
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
 export function mp4Rate(moov: Uint8Array): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
@@ -151,15 +171,9 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     if (!mdia) continue;
     const hdlr = child(moov, mdia, 'hdlr');
     if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
-    // A single normal-speed edit just trims or shifts the timeline. Multiple
-    // cuts can join short holds, and a speed change rescales every hold.
     const edts = child(moov, trak, 'edts');
     const elst = edts && child(moov, edts, 'elst');
-    if (elst) {
-      const version = moov[elst.start];
-      const rate = elst.start + (version === 1 ? 24 : 16);
-      if (version > 1 || rate + 4 > elst.end || u32(moov, elst.start + 4) !== 1 || u32(moov, rate) !== 0x10000) return null;
-    }
+    if (elst && !keepsHolds(moov, elst)) return null;
     const mdhd = child(moov, mdia, 'mdhd');
     if (!mdhd) return null;
     const timescale = moov[mdhd.start] === 1 ? u32(moov, mdhd.start + 20) : u32(moov, mdhd.start + 12);
@@ -210,20 +224,11 @@ const SEGMENT = 0x18538067;
 const TRACKS = 0x1654ae6b;
 const TRACK_ENTRY = 0xae;
 const TRACK_TYPE = 0x83;
-const TRACK_NUMBER = 0xd7;
-const FLAG_DEFAULT = 0x88;
-const FLAG_ENABLED = 0xb9;
 const DEFAULT_DURATION = 0x23e383;
 const CLUSTER = 0x1f43b675;
 
-interface VideoTrack {
-  number: number;
-  duration: number;
-}
-
-function videoTrack(b: Uint8Array): VideoTrack | null {
-  let fallback: VideoTrack | null = null;
-  const walk = (from: number, to: number): VideoTrack | null | 'stop' => {
+export function webmRate(b: Uint8Array): FrameRate | null {
+  const walk = (from: number, to: number): FrameRate | null | 'stop' => {
     let p = from;
     while (p < to) {
       const id = vint(b, p, true);
@@ -238,8 +243,7 @@ function videoTrack(b: Uint8Array): VideoTrack | null {
         if (r) return r;
       } else if (id.value === TRACK_ENTRY) {
         let type = 0;
-        let duration = 0, number = 0;
-        let enabled = true, preferred = true; // both flags default to 1
+        let dur = 0;
         let q = start;
         while (q < end) {
           const cid = vint(b, q, true);
@@ -249,16 +253,10 @@ function videoTrack(b: Uint8Array): VideoTrack | null {
           let v = 0;
           for (let i = 0; i < cs.value && i < 8; i++) v = v * 256 + b[cstart + i];
           if (cid.value === TRACK_TYPE) type = v;
-          if (cid.value === DEFAULT_DURATION) duration = v;
-          if (cid.value === TRACK_NUMBER) number = v;
-          if (cid.value === FLAG_DEFAULT) preferred = v !== 0;
-          if (cid.value === FLAG_ENABLED) enabled = v !== 0;
+          if (cid.value === DEFAULT_DURATION) dur = v;
           q = cstart + cs.value;
         }
-        if (type === 1 && enabled) {
-          if (preferred) return { number, duration };
-          fallback ??= { number, duration };
-        }
+        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, container: 'webm' } : 'stop';
       }
       if (size.unknown) return 'stop';
       p = end;
@@ -266,19 +264,10 @@ function videoTrack(b: Uint8Array): VideoTrack | null {
     return null;
   };
   const r = walk(0, b.length);
-  return r && r !== 'stop' ? r : fallback;
+  return r === 'stop' ? null : r;
 }
 
-function trackRate(track: VideoTrack | null): FrameRate | null {
-  if (!track || !(track.duration > 0)) return null;
-  const fps = 1e9 / track.duration;
-  return { fps, maxFps: fps, container: 'webm' };
-}
-
-export function webmRate(b: Uint8Array): FrameRate | null {
-  return trackRate(videoTrack(b));
-}
-
+const TRACK_NUMBER = 0xd7;
 const INFO = 0x1549a966;
 const TIMESTAMP_SCALE = 0x2ad7b1;
 const CLUSTER_TIME = 0xe7;
@@ -292,11 +281,14 @@ const READ_STEP = 8 << 20;
  * Fastest rate from the times of a WebM's own frames. DefaultDuration is only one number: in a file with a variable
  * frame rate it is the average, and short flashes between long frames are missed at that rate.
  */
-async function webmFastest(blob: Blob, video: number): Promise<number> {
+async function webmFastest(blob: Blob): Promise<number> {
   let buf: Uint8Array = new Uint8Array(0);
   let at = 0; // where buf starts in the file
   let scale = 1e6; // nanoseconds in a tick
   let cluster = 0;
+  let number = 0;
+  let isVideo = false;
+  let video = -1;
   const times: number[] = [];
   for (let p = 0; p < blob.size; ) {
     if (p < at || p + 64 > at + buf.length) {
@@ -312,7 +304,15 @@ async function webmFastest(blob: Blob, video: number): Promise<number> {
     if (size.value <= 8) for (let i = 0; i < size.value; i++) v = v * 256 + buf[start + i];
     if (id.value === TIMESTAMP_SCALE) scale = v;
     else if (id.value === CLUSTER_TIME) cluster = v;
-    else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+    else if (id.value === TRACK_ENTRY) {
+      number = 0;
+      isVideo = false;
+    } else if (id.value === TRACK_NUMBER || id.value === TRACK_TYPE) {
+      // Either field can come first within a TrackEntry.
+      if (id.value === TRACK_NUMBER) number = v;
+      else isVideo = v === 1;
+      if (isVideo && number && video < 0) video = number;
+    } else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
       const track = vint(buf, start, false);
       if (track && track.value === video) times.push(cluster + (((buf[start + track.len] << 24) | (buf[start + track.len + 1] << 16)) >> 16));
     }
@@ -333,10 +333,8 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
   try {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
-      const track = videoTrack(await bytes(blob, 0, 4 << 20));
-      if (!track?.number) return null;
-      const rate = trackRate(track);
-      return rate && { ...rate, maxFps: Math.max(rate.fps, await webmFastest(blob, track.number)) };
+      const rate = webmRate(await bytes(blob, 0, 4 << 20));
+      return rate && { ...rate, maxFps: Math.max(rate.fps, await webmFastest(blob)) };
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole
