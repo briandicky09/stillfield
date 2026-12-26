@@ -140,6 +140,26 @@ function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: numbe
   return shown;
 }
 
+/**
+ * True when an edit list only delays, trims or shifts the video: empty entries first, then one at normal speed.
+ * Several cuts can join short holds, and a speed change rescales every hold.
+ */
+function keepsHolds(moov: Uint8Array, elst: Box): boolean {
+  const version = moov[elst.start];
+  if (version > 1) return false;
+  const wide = version === 1;
+  const size = wide ? 20 : 12;
+  const count = u32(moov, elst.start + 4);
+  if (count === 0) return true;
+  let p = elst.start + 8;
+  if (elst.end < p + count * size) return false;
+  const last = p + (count - 1) * size;
+  // A media time of -1 marks an empty entry, such as the delay of a video that starts after its sound.
+  const empty = (at: number) => u32(moov, at + size - 8) === 0xffffffff && (!wide || u32(moov, at + size - 12) === 0xffffffff);
+  while (p < last && empty(p)) p += size;
+  return p === last && !empty(p) && u32(moov, p + size - 4) === 0x10000;
+}
+
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
 export function mp4Rate(moov: Uint8Array): FrameRate | null {
   const top = { type: 'moov', start: 0, end: moov.length };
@@ -151,15 +171,9 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     if (!mdia) continue;
     const hdlr = child(moov, mdia, 'hdlr');
     if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
-    // A single normal-speed edit just trims or shifts the timeline. Multiple
-    // cuts can join short holds, and a speed change rescales every hold.
     const edts = child(moov, trak, 'edts');
     const elst = edts && child(moov, edts, 'elst');
-    if (elst) {
-      const version = moov[elst.start];
-      const rate = elst.start + (version === 1 ? 24 : 16);
-      if (version > 1 || rate + 4 > elst.end || u32(moov, elst.start + 4) !== 1 || u32(moov, rate) !== 0x10000) return null;
-    }
+    if (elst && !keepsHolds(moov, elst)) return null;
     const mdhd = child(moov, mdia, 'mdhd');
     if (!mdhd) return null;
     const timescale = moov[mdhd.start] === 1 ? u32(moov, mdhd.start + 20) : u32(moov, mdhd.start + 12);
