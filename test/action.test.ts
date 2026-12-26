@@ -375,3 +375,14 @@ test('a SARIF write error keeps the Action summary and verdict', () => {
   assert.match(r.output, /verdict=fail/);
   assert.doesNotMatch(r.output, /sarif=/);
 });
+
+test('SARIF identifies a literal backslash in a Unix filename', { skip: process.platform === 'win32' }, () => {
+  const dir = join(OUT, 'action-backslash');
+  mkdirSync(dir, { recursive: true });
+  const file = 'flash\\one.gif';
+  writeWhiteFlashGif(join(dir, file));
+  const r = runAction(dir, { INPUT_PATHS: file, INPUT_DISPLAY: '200x200' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  const sarif = JSON.parse(readFileSync(join(dir, 'stillfield.sarif'), 'utf8'));
+  assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, 'flash%5Cone.gif');
+});

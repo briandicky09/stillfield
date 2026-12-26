@@ -1,5 +1,5 @@
 // High level Node API: screen a file or URL, write a reduced flash version, build SARIF.
-import { extname, basename, dirname, join, relative, resolve } from 'node:path';
+import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer } from '../core/analyzer.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { decodeGif, loopGifFrames } from '../core/gif.ts';
@@ -401,9 +401,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd()): object {
                     uri: /^[a-z]+:\/\//i.test(r.media.source)
                       ? r.media.source
                       : relative(baseDir, r.media.source)
-                          .split('\\')
-                          .join('/')
-                          .split('/')
+                          .split(sep)
                           .map((part) => encodeURIComponent(part))
                           .join('/'),
                   },
