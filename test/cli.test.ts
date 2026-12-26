@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } fro
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -369,4 +369,14 @@ test('empty report filenames are rejected before reading input', async () => {
       assert.equal(existsSync(other), false, 'nothing is written');
     }
   }
+});
+
+test('a video name starting with a dash after -- is a filename', async () => {
+  const name = '-flash video.mp4';
+  writeFileSync(join(OUT, name), readFileSync(await writeClip('fail-full-4hz', '.mp4')));
+  const r = spawnSync(process.execPath, [CLI, '--json', '--', name], { cwd: OUT, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.media.source, name);
+  assert.equal(report.verdict, 'fail');
 });

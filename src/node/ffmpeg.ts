@@ -91,11 +91,16 @@ function ratio(s: string | undefined): number {
 /** Pixel formats with an alpha channel, as ffmpeg names them. */
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
+// Keep a leading dash in a local filename from becoming an ffprobe option.
+function probePath(file: string): string {
+  return file.startsWith('-') ? `./${file}` : file;
+}
+
 export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', probePath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -440,7 +445,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
     '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
-    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', input,
+    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', probePath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;
   let duration = 1 / info.fps;
