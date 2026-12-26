@@ -224,7 +224,7 @@ export async function fix(
       if (isGif) await fixGif(input, tmp, before, tau, fixOpts);
       else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, fixOpts.background);
       // screen the written file, at the same display size and rules as the input
-      after = await screen(tmp, { ...fixOpts, display: before.settings.display, loop: true });
+      after = await screen(tmp, { ...fixOpts, display: before.settings.display });
       after.media.source = out;
       tries.push({ tau, wcag231: after.wcag231, verdict: after.verdict });
       // a written file that could not be screened in full is not retried: a stronger filter would not help

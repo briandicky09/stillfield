@@ -23,3 +23,20 @@ for (const delays of [[10, 15, 10, 25], [300, 350], [2, 3, 4, 1, 0, 15]]) {
     assert.deepEqual(result.delays, delays.map((cs) => cs < 2 ? 0.1 : cs / 100));
   });
 }
+
+test('--no-loop screens both the original and the written GIF once', () => {
+  const input = join(OUT, 'single-play-screen.gif');
+  const out = join(OUT, 'single-play-screen.reduced.gif');
+  const bytes = new Uint8Array(4096);
+  const gif = new omggif.GifWriter(bytes as unknown as number[], 16, 16, { loop: 2, palette: [0, 0xffffff] });
+  for (const i of [0, 1]) gif.addFrame(0, 0, 16, 16, new Array(256).fill(i), { delay: 10 });
+  writeFileSync(input, bytes.slice(0, gif.end()));
+  const r = runCli([input, '--fix', '--fix-out', out, '--no-loop', '--json']);
+  assert.equal(r.code, 0, r.stderr);
+  const { before, after } = JSON.parse(r.stdout);
+  assert.equal(before.media.frames, 2);
+  assert.equal(after.media.frames, 2);
+  assert.equal(after.media.duration, 0.2);
+  assert.match(after.media.notes.join(' '), /Looping GIF screened once/);
+  assert.equal(decodeGif(new Uint8Array(readFileSync(out))).loopCount, 2);
+});
