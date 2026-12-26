@@ -363,3 +363,38 @@ test('a SARIF destination cannot replace a frame in a PNG folder', () => {
   assert.match(r.stdout, /overwrite/);
   assert.deepEqual(readFileSync(frame), bytes);
 });
+
+test('a SARIF write error keeps the Action summary and verdict', () => {
+  const dir = join(OUT, 'action-write-error');
+  mkdirSync(dir, { recursive: true });
+  writeWhiteFlashGif(join(dir, 'flash.gif'));
+  const r = runAction(dir, { INPUT_PATHS: 'flash.gif', INPUT_DISPLAY: '200x200', INPUT_SARIF: '.' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error title=stillfield::/);
+  assert.match(r.summary, /flash\.gif.*FAIL/);
+  assert.match(r.output, /verdict=fail/);
+  assert.doesNotMatch(r.output, /sarif=/);
+});
+
+test('SARIF identifies a literal backslash in a Unix filename', { skip: process.platform === 'win32' }, () => {
+  const dir = join(OUT, 'action-backslash');
+  mkdirSync(dir, { recursive: true });
+  const file = 'flash\\one.gif';
+  writeWhiteFlashGif(join(dir, file));
+  const r = runAction(dir, { INPUT_PATHS: file, INPUT_DISPLAY: '200x200' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  const sarif = JSON.parse(readFileSync(join(dir, 'stillfield.sarif'), 'utf8'));
+  assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, 'flash%5Cone.gif');
+});
+
+test('a summary write error still leaves the SARIF report available', () => {
+  const dir = join(OUT, 'action-summary-error');
+  mkdirSync(dir, { recursive: true });
+  writeWhiteFlashGif(join(dir, 'flash.gif'));
+  const r = runAction(dir, { INPUT_PATHS: 'flash.gif', INPUT_DISPLAY: '200x200', GITHUB_STEP_SUMMARY: '.' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.output, /verdict=fail/);
+  assert.match(r.output, /sarif=stillfield.sarif/);
+  const sarif = JSON.parse(readFileSync(join(dir, 'stillfield.sarif'), 'utf8'));
+  assert.ok(sarif.runs[0].results.some((x: { level: string }) => x.level === 'error'));
+});

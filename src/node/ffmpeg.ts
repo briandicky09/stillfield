@@ -91,11 +91,16 @@ function ratio(s: string | undefined): number {
 /** Pixel formats with an alpha channel, as ffmpeg names them. */
 const ALPHA_FORMAT = /^(?:yuva|rgba|bgra|argb|abgr|gbrap|ya\d|vuya|ayuv|pal8)/;
 
+// Keep a leading dash in a local path from becoming an ffprobe or ffmpeg option.
+function localPath(file: string): string {
+  return file.startsWith('-') ? `./${file}` : file;
+}
+
 export function probe(file: string): Probe {
   requireFfmpeg();
   const r = spawnSync(
     bin('ffprobe'),
-    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', file],
+    ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
@@ -365,7 +370,7 @@ export function encodeTimedGif(out: string, width: number, height: number, delay
   const encoder = startEncoder([
     '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-f', 'matroska', '-i', 'pipe:0',
     '-vf', GIF_PALETTE, ...passthroughArgs(), '-enc_time_base', '1/100',
-    '-loop', String(loop), '-final_delay', String(Math.round(delays[delays.length - 1] * 100)), out,
+    '-loop', String(loop), '-final_delay', String(Math.round(delays[delays.length - 1] * 100)), localPath(out),
   ], out);
   let tick = 0;
   let index = 0;
@@ -394,7 +399,7 @@ export function encodeVideo(
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0'];
   if (gif) {
     // GIF muxer: -loop 0 loops forever, -1 plays once, n repeats n times
-    args.push('-vf', GIF_PALETTE, '-loop', String(opts.loop ?? 0), out);
+    args.push('-vf', GIF_PALETTE, '-loop', String(opts.loop ?? 0), localPath(out));
   } else {
     args.push(...videoOutputArgs(out, opts));
   }
@@ -424,7 +429,7 @@ function videoOutputArgs(
     // MPEG-4 Part 2 needs a denominator below 65536. With no B-frames, the last sample can carry its own duration.
     args.push(...passthroughArgs(), '-enc_time_base', x264 ? `1/${TICKS_PER_SECOND}` : '1/60000', '-bf', '0');
   }
-  return [...args, '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-movflags', '+faststart', out];
+  return [...args, '-pix_fmt', 'yuv420p', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-movflags', '+faststart', localPath(out)];
 }
 
 // Older ffmpeg encoders don't propagate the final block duration. Give the input track a nominal
@@ -440,7 +445,7 @@ function legacyTrackDuration(input: string, info: Probe): number | undefined {
   const end = (info.videoStartTime ?? 0) + info.videoDuration;
   const r = spawnSync(bin('ffprobe'), [
     '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${Math.max(0, end - 1)}%`,
-    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', input,
+    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(input),
   ], { encoding: 'utf8', maxBuffer: 16 << 20 });
   let lastPts = -Infinity;
   let duration = 1 / info.fps;

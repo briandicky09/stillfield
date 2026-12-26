@@ -511,3 +511,46 @@ test('a luminance change of exactly 0.1 counts in both directions', () => {
   assert.equal(screen(0.4, 0.5), 'fail');
   assert.equal(screen(0.7, 0.6), 'fail');
 });
+
+test('fast flashing at exactly 80 percent of the area limit warns', () => {
+  const screen = (width: number) => {
+    const a = new FlashAnalyzer({ width: 100, height: 100, format: 'rgb', areaRule: 'frame', fps: 24 });
+    const on = new Uint8Array(100 * 100 * 3);
+    for (let y = 0; y < 100; y++) on.fill(255, 300 * y, 300 * y + width * 3);
+    const off = new Uint8Array(on.length);
+    for (let i = 0; i < 8; i++) a.push(i % 2 ? on : off);
+    return a.finish();
+  };
+  assert.equal(screen(18).verdict, 'pass');
+  const report = screen(20);
+  assert.equal(report.general.maxAreaRatio, 0.8);
+  assert.equal(report.verdict, 'warn');
+  assert.ok(report.reasons.some((r) => r.code === 'general-near-area'));
+});
+
+test('exactly 80 percent also warns at an odd frame size', () => {
+  // The area is a sum of cells that are not a whole number of pixels here.
+  const a = new FlashAnalyzer({ width: 101, height: 89, format: 'rgb', areaRule: 'frame', fps: 24 });
+  const on = new Uint8Array(101 * 89 * 3);
+  on.fill(255, 0, 101 * 17 * 3);
+  const off = new Uint8Array(on.length);
+  for (let i = 0; i < 8; i++) a.push(i % 2 ? on : off);
+  const report = a.finish();
+  assert.equal(report.general.maxAreaRatio, 0.8);
+  assert.equal(report.verdict, 'warn');
+});
+
+test('failure duration starts at the seventh transition and ends when the first expires', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
+  for (let i = 0; i <= 6; i++) a.push([i % 2], i / 10);
+  a.push([1], 0.9);
+  // The first transition at 0.1 s expires at 1.1 s during the final hold.
+  assert.equal(a.finish(2).general.failSeconds, 0.2);
+});
+
+test('red failure time includes the last hold only while seven changes remain', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', areaRule: 'frame', sampled: false });
+  for (let i = 0; i <= 9; i++) a.push(i % 2 ? [255, 0, 0] : [0, 0, 0], i / 10);
+  // The interval starts at 0.7 s. Nine transitions fall to six at 1.3 s.
+  assert.equal(a.finish(2).red.failSeconds, 0.6);
+});

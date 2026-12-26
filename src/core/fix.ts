@@ -18,6 +18,8 @@ export interface FixOptions {
   release?: number;
   /** Neighbourhood, in analysis cells, that a flashing cell switches on (default 4 cells = 8 CSS px). */
   spread?: number;
+  /** Match the red detection floor used when screening the input. */
+  redBlackFloor?: number;
   fps?: number;
 }
 
@@ -57,6 +59,7 @@ export class ReducedFlashFilter {
       format: o.format ?? 'rgb',
       displayWidth: o.displayWidth ?? o.width,
       displayHeight: o.displayHeight ?? o.height,
+      redBlackFloor: o.redBlackFloor,
       timeline: false,
     });
     const { gridW, gridH } = this.analyzer;

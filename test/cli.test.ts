@@ -1,11 +1,11 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
+import { CLI, OUT, clip, runCli, writeClip, writePngFolder, writeSpatialClip } from './helpers.ts';
 
 const MP4_CASES = [
   'fail-full-4hz',
@@ -368,5 +368,26 @@ test('empty report filenames are rejected before reading input', async () => {
       assert.doesNotMatch(r.stderr, /ENOENT/);
       assert.equal(existsSync(other), false, 'nothing is written');
     }
+  }
+});
+
+test('a video name starting with a dash after -- is a filename', async () => {
+  const name = '-flash video.mp4';
+  writeFileSync(join(OUT, name), readFileSync(await writeClip('fail-full-4hz', '.mp4')));
+  const r = spawnSync(process.execPath, [CLI, '--json', '--', name], { cwd: OUT, encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.equal(report.media.source, name);
+  assert.equal(report.verdict, 'fail');
+});
+
+test('--fix writes into a folder that starts with a dash', async () => {
+  const dir = '-flash folder';
+  mkdirSync(join(OUT, dir), { recursive: true });
+  for (const ext of ['.mp4', '.gif'] as const) {
+    writeFileSync(join(OUT, dir, `clip${ext}`), readFileSync(await writeClip('fail-full-4hz', ext)));
+    const r = spawnSync(process.execPath, [CLI, '--fix', '--json', '--', `${dir}/clip${ext}`], { cwd: OUT, encoding: 'utf8' });
+    assert.notEqual(r.status, 2, r.stderr);
+    assert.ok(existsSync(join(OUT, dir, `clip.reduced${ext}`)), r.stderr);
   }
 });

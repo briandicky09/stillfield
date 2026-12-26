@@ -193,6 +193,8 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   const endTime = loops * total;
   if (loop && gif.loopCount !== null && gif.frames.length > 1) {
     notes.push(`GIF screened while looping: ${endTime.toFixed(2)} s, ${loops} loops of ${total.toFixed(2)} s.`);
+  } else if (!loop && gif.loopCount !== null && gif.frames.length > 1) {
+    notes.push(`Looping GIF screened once (${total.toFixed(2)} s).`);
   } else if (gif.frames.length > 1) {
     notes.push(`GIF plays once (${total.toFixed(2)} s).`);
   }

@@ -1,5 +1,5 @@
 // High level Node API: screen a file or URL, write a reduced flash version, build SARIF.
-import { extname, basename, dirname, join, relative, resolve } from 'node:path';
+import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer } from '../core/analyzer.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { decodeGif, loopGifFrames } from '../core/gif.ts';
@@ -224,7 +224,7 @@ export async function fix(
       if (isGif) await fixGif(input, tmp, before, tau, fixOpts);
       else timingWarning = await fixVideo(input, tmp, before, tau, variableTiming, fixOpts.background);
       // screen the written file, at the same display size and rules as the input
-      after = await screen(tmp, { ...fixOpts, display: before.settings.display, loop: true });
+      after = await screen(tmp, { ...fixOpts, display: before.settings.display });
       after.media.source = out;
       tries.push({ tau, wcag231: after.wcag231, verdict: after.verdict });
       // a written file that could not be screened in full is not retried: a stronger filter would not help
@@ -266,6 +266,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     format: 'rgb',
     displayWidth: before.settings.display.width,
     displayHeight: before.settings.display.height,
+    redBlackFloor: before.settings.thresholds.redBlackFloor,
     tau,
     fps: info.fps,
   });
@@ -317,6 +318,7 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
     format: 'rgba',
     displayWidth: before.settings.display.width,
     displayHeight: before.settings.display.height,
+    redBlackFloor: before.settings.thresholds.redBlackFloor,
     tau,
   });
   const enc = encodeTimedGif(out, gif.width, gif.height, gif.delays, gif.loopCount ?? -1);
@@ -401,9 +403,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd()): object {
                     uri: /^[a-z]+:\/\//i.test(r.media.source)
                       ? r.media.source
                       : relative(baseDir, r.media.source)
-                          .split('\\')
-                          .join('/')
-                          .split('/')
+                          .split(sep)
                           .map((part) => encodeURIComponent(part))
                           .join('/'),
                   },
