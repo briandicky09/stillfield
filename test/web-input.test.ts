@@ -5,6 +5,7 @@ import omggif from 'omggif';
 import type { FromWorker, ToWorker } from '../web/src/protocol.ts';
 
 const file = Object.assign(new EventTarget(), { files: [] as File[] });
+const cancel = new EventTarget();
 const element = Object.assign(new EventTarget(), {
   querySelectorAll: () => [], setAttribute() {}, style: {},
   parentElement: { querySelector: () => ({ setAttribute() {} }) },
@@ -22,7 +23,7 @@ Object.assign(globalThis, {
   window: { addEventListener() {}, matchMedia: () => ({ matches: false }) },
   document: {
     body: element,
-    getElementById: (id: string) => id === 'file' ? file : id === 'area' ? { value: 'wcag' } : element,
+    getElementById: (id: string) => id === 'file' ? file : id === 'cancel' ? cancel : id === 'area' ? { value: 'wcag' } : element,
   },
   Worker: class {
     postMessage(data: ToWorker) { scope.onmessage!({ data }); }
@@ -31,6 +32,28 @@ Object.assign(globalThis, {
 });
 await import('../web/src/worker.ts');
 await import('../web/src/main.ts');
+
+test('replacing a video still waiting for its first picture releases its URL', async () => {
+  const videos: { src: string }[] = [];
+  Object.assign(document, {
+    createElement() {
+      const video = Object.assign(new EventTarget(), { src: '', removeAttribute() {}, load() {} });
+      videos.push(video);
+      return video;
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    file.files = [new File(['video'], `${i}.mp4`)];
+    file.dispatchEvent(new Event('change'));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(videos.length, 2);
+  await assert.rejects(fetch(videos[0].src));
+  assert.equal(await (await fetch(videos[1].src)).text(), 'video');
+  cancel.dispatchEvent(new Event('click'));
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(fetch(videos[1].src));
+});
 
 test('the page counts GIF pictures and their final hold once, before and after filtering', async () => {
   for (const loops of [1, 2]) {
