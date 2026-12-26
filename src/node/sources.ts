@@ -49,6 +49,8 @@ export interface Source {
   reasons?: import('../core/types.ts').Reason[];
   /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
   hdr?: boolean;
+  /** True when any shown pixel in the source was transparent (GIF). */
+  transparent?: boolean;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
 
@@ -218,7 +220,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     for (const s of seq) yield { data: gif.frames[s.frame], t: s.t };
   })();
   const fps = gif.frames.length / Math.max(total, 1e-3);
-  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, notes, sampled: false, reasons, frames };
+  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, notes, sampled: false, reasons, transparent: gif.transparent, frames };
 }
 
 function naturalSort(a: string, b: string): number {
