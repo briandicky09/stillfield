@@ -82,6 +82,10 @@ function rank(v: Report['verdict']): number {
   return v === 'fail' ? 2 : v === 'warn' ? 1 : 0;
 }
 
+function rate(channel: Report['general']): string {
+  return `${channel.maxFlashesPerSecond}${channel.rateIsMinimum ? '+' : ''}`;
+}
+
 async function main(): Promise<number> {
   const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
@@ -104,7 +108,7 @@ async function main(): Promise<number> {
       // a file that could not be read in full, with no failure in the part read, counts as an error, not a pass
       if (r.verdict !== 'fail' && r.reasons.some((x) => x.code === 'incomplete')) errors++;
       rows.push(
-        `| \`${escapeCell(f)}\` | ${r.verdict.toUpperCase()}${r.complete ? '' : ' (not fully screened)'} | ${r.general.maxFlashesPerSecond} | ${r.red.maxFlashesPerSecond} | ${Math.round(Math.max(r.general.maxAreaRatio, r.red.maxAreaRatio) * 100)}% | ${w ? `${fmtTime(w.start)} to ${fmtTime(w.end)}` : ''} |`,
+        `| \`${escapeCell(f)}\` | ${r.verdict.toUpperCase()}${r.complete ? '' : ' (not fully screened)'} | ${rate(r.general)} | ${rate(r.red)} | ${Math.round(Math.max(r.general.maxAreaRatio, r.red.maxAreaRatio) * 100)}% | ${w ? `${fmtTime(w.start)} to ${fmtTime(w.end)}` : ''} |`,
       );
       console.log(`${r.verdict.toUpperCase()} ${f}`);
       for (const x of r.reasons) {

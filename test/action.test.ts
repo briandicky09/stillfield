@@ -94,6 +94,18 @@ test('fail-on warn fails the job on a warning', async () => {
   assert.equal(runAction(dir, { INPUT_PATHS: warn, INPUT_FAIL_ON: 'warn' }).code, 1);
 });
 
+test('the summary marks a capped flash rate as a lower bound', () => {
+  const dir = join(OUT, 'action-fast');
+  mkdirSync(dir, { recursive: true });
+  const clip = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i',
+    'color=black:s=160x160:r=24,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128',
+    '-t', '2', '-c:v', 'libx264', join(dir, 'fast.mp4')], { encoding: 'utf8' });
+  assert.equal(clip.status, 0, clip.stderr);
+  const r = runAction(dir, { INPUT_PATHS: 'fast.mp4', INPUT_DISPLAY: 'native' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.summary, /\| FAIL \| 8\+ \| 0 \|/);
+});
+
 test('fail-on warn catches flashes that change place as a warning', async () => {
   const warn = await writeSpatialClip('.mp4');
   const dir = join(OUT, 'action-spatial-warn');
