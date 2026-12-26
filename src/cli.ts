@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -70,9 +70,15 @@ function destination(path: string): string {
   while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     if (seen.has(path)) throw new Error(`circular output link: ${path}`);
     seen.add(path);
-    path = resolve(realpathSync.native(dirname(path)), readlinkSync(path));
+    path = resolve(realFolder(path), readlinkSync(path));
   }
-  return join(realpathSync.native(dirname(path)), basename(path));
+  return join(realFolder(path), basename(path));
+}
+
+/** The folder of a path without links. One that does not exist is reported later, for its own input only. */
+function realFolder(path: string): string {
+  const folder = dirname(path);
+  return existsSync(folder) ? realpathSync.native(folder) : resolve(folder);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -132,7 +138,14 @@ async function main(argv: string[]): Promise<number> {
   const outputs = values.fix ? reserved.map((input) => fixOut ?? defaultFixPath(input)) : [];
   // A local page can be given as a file URL. It is still an input even
   // when --fix rejects it and the command writes an empty report.
-  for (const input of inputs) if (/^file:\/\//i.test(input)) reserved.push(fileURLToPath(input));
+  for (const input of inputs) {
+    if (!/^file:\/\//i.test(input)) continue;
+    try {
+      reserved.push(fileURLToPath(input));
+    } catch {
+      // Not a file on this computer. The input itself reports that below.
+    }
+  }
   if (values.out) outputs.push(values.out);
   if (values.sarif && !sarifStdout) outputs.push(values.sarif);
   const destinations = new Set<string>();

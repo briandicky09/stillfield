@@ -276,3 +276,13 @@ test('two new reports cannot target the same file via a dangling symlink', async
   assert.match(r.stderr, /overwrite/);
   assert.equal(existsSync(out), false);
 });
+
+test('an input that cannot be found does not stop the others', async () => {
+  const good = await writeClip('fail-full-4hz', '.gif');
+  const missing = join(OUT, 'no-such-folder', 'clip.gif');
+  for (const args of [[good, missing, '--fix'], [good, 'file://elsewhere/page.html']]) {
+    const r = runCli([...args, '--no-color', '--display', '1024x768']);
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stdout, /FAIL/, r.stderr);
+  }
+});
