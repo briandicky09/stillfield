@@ -1,7 +1,7 @@
 // End to end: real encoded files through the CLI. Failing clips are generated here and never committed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -84,6 +84,13 @@ test('flashes that change place warn, --strict exits 1, and --fix does not retry
   assert.equal(j.before.wcag231, 'pass');
   assert.equal(j.after.wcag231, 'pass', j.after.reasons.map((x: { message: string }) => x.message).join(' | '));
   assert.equal(j.tries.length, 1, JSON.stringify(j.tries));
+});
+
+test('--fix-out without --fix says so and does not look at the file', () => {
+  const r = runCli(['no-such-clip.mp4', '--fix-out', join(OUT, 'never.mp4')]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /add --fix to write it/);
+  assert.doesNotMatch(r.stderr, /ENOENT/);
 });
 
 test('SARIF 2.1.0 output', async () => {
@@ -199,5 +206,95 @@ test('--fix rejects folders, PNGs, local pages and file URLs before screening', 
     const r = runCli([input, '--fix']);
     assert.equal(r.code, 2, r.stdout + r.stderr);
     assert.match(r.stderr, /--fix works on video files and GIFs/);
+  }
+});
+
+test('batch --fix cannot replace a later input before screening it', async () => {
+  const first = join(OUT, 'batch.gif');
+  const second = join(OUT, 'batch.reduced.gif');
+  writeFileSync(first, readFileSync(await writeClip('pass-full-2hz', '.gif')));
+  const original = readFileSync(await writeClip('fail-full-4hz', '.gif'));
+  writeFileSync(second, original);
+  const r = runCli([first, second, '--fix']);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.ok(readFileSync(second).equals(original));
+});
+
+test('report paths cannot overwrite inputs or each other', async () => {
+  const file = join(OUT, 'reports.gif');
+  const bytes = readFileSync(await writeClip('pass-full-2hz', '.gif'));
+  writeFileSync(file, bytes);
+  for (const flag of ['--out', '--sarif']) {
+    assert.equal(runCli([file, flag, file]).code, 2);
+    assert.ok(readFileSync(file).equals(bytes));
+  }
+  const out = join(OUT, 'both.json');
+  assert.equal(runCli([file, '--out', out, '--sarif', out]).code, 2);
+});
+
+test('a report cannot overwrite a file URL input even when --fix rejects it', () => {
+  const page = join(OUT, 'local page.html');
+  writeFileSync(page, '<p>original</p>');
+  const r = runCli([pathToFileURL(page).href, '--fix', '--out', page]);
+  assert.equal(r.code, 2);
+  assert.equal(readFileSync(page, 'utf8'), '<p>original</p>');
+  assert.match(r.stderr, /overwrite/);
+});
+
+test('SARIF keeps the failing input when --fix produces a passing GIF', async () => {
+  const file = await writeClip('fail-full-4hz', '.gif');
+  const out = join(OUT, 'sarif-fixed.gif');
+  const r = runCli([file, '--fix', '--fix-out', out, '--sarif', '-']);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stderr, /FAIL/);
+  assert.match(r.stderr, /PASS/);
+  const results = JSON.parse(r.stdout).runs[0].results;
+  assert.ok(results.some((x: any) => x.level === 'error' && x.locations[0].physicalLocation.artifactLocation.uri.endsWith('fail-full-4hz.gif')));
+});
+
+test('a report cannot overwrite a new export through a linked folder', async () => {
+  const dir = mkdtempSync(join(OUT, 'alias-'));
+  const alias = join(dir, 'linked');
+  symlinkSync(dir, alias, 'dir');
+  const file = await writeClip('pass-full-2hz', '.gif');
+  const out = join(dir, 'new.gif');
+  const r = runCli([file, '--fix', '--fix-out', out, '--out', join(alias, 'new.gif')]);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.equal(existsSync(out), false);
+});
+
+test('two new reports cannot target the same file via a dangling symlink', async () => {
+  const dir = mkdtempSync(join(OUT, 'report-link-'));
+  const out = join(dir, 'new.json');
+  const alias = join(dir, 'alias.json');
+  symlinkSync(out, alias);
+  const file = await writeClip('pass-full-2hz', '.gif');
+  const r = runCli([file, '--out', out, '--sarif', alias]);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stderr, /overwrite/);
+  assert.equal(existsSync(out), false);
+});
+
+test('reports cannot replace a PNG sequence frame through a link', () => {
+  const dir = writePngFolder('pass-full-2hz');
+  const frame = join(dir, 'frame0.png');
+  const original = readFileSync(frame);
+  const output = join(mkdtempSync(join(OUT, 'sequence-')), 'report.json');
+  symlinkSync(frame, output);
+  const result = runCli([dir, '--out', output]);
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /refusing to overwrite/);
+  assert.deepEqual(readFileSync(frame), original);
+});
+
+test('an input that cannot be found does not stop the others', async () => {
+  const good = await writeClip('fail-full-4hz', '.gif');
+  const missing = join(OUT, 'no-such-folder', 'clip.gif');
+  for (const args of [[good, missing, '--fix'], [good, 'file://elsewhere/page.html']]) {
+    const r = runCli([...args, '--no-color', '--display', '1024x768']);
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.stdout, /FAIL/, r.stderr);
   }
 });

@@ -15,7 +15,7 @@ import type {
   WorstWindow,
 } from './types.ts';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.1';
 
 export const DISCLAIMER =
   'Stillfield screens content against the WCAG 2.2 SC 2.3.1 flash thresholds. It is not medical advice and not a ' +
@@ -24,6 +24,8 @@ export const DISCLAIMER =
 
 /** Thresholds (SPEC.md). */
 export const GENERAL_DELTA = 0.1;
+// Two Float32 endpoints in [0, 1] can lose up to one unit in the last place when subtracted.
+const MIN_SPAN = GENERAL_DELTA - 2 ** -24;
 export const DARK_LIMIT = 0.8;
 export const RED_RATIO = 0.8;
 export const RED_UV_DELTA = 0.2;
@@ -44,12 +46,44 @@ const RING = 16;
 const EPS = 1e-6;
 /** Reason codes that mean part of the content was not screened (the report is then not complete). */
 export const COVERAGE_CODES: readonly Reason['code'][] = ['incomplete', 'sample-rate', 'uncontrolled-content', 'no-frames'];
-/** u'v' of pure sRGB red. */
-const PURE_RED_UV: readonly [number, number] = (() => {
-  const X = 0.4124564, Y = 0.2126729, Z = 0.0193339;
-  const d = X + 15 * Y + 3 * Z;
-  return [(4 * X) / d, (9 * Y) / d] as const;
-})();
+/**
+ * Directions in u'v' from any other state to any saturated red more than 0.2 away: all lie between -33 and 92 degrees.
+ * The farthest state in the nearest of these directions is at most 0.9 % closer than the farthest state of all, so a
+ * pair can only be overlooked when it is less than 0.2019 apart.
+ */
+const RED_DIRS = 8;
+const RED_DIR_U = new Float64Array(RED_DIRS);
+const RED_DIR_V = new Float64Array(RED_DIRS);
+for (let k = 0; k < RED_DIRS; k++) {
+  const angle = ((-33 + ((k + 0.5) * 125) / RED_DIRS) * Math.PI) / 180;
+  RED_DIR_U[k] = Math.cos(angle);
+  RED_DIR_V[k] = Math.sin(angle);
+}
+/** Numbers kept per cell and side: u' and v' of one state for each direction. */
+const RED_STATE = RED_DIRS * 2;
+
+/** True when any state kept for the cell is more than 0.2 from (u, v). */
+function farFrom(states: Float32Array, cell: number, u: number, v: number): boolean {
+  const base = cell * RED_STATE;
+  for (let k = 0; k < RED_STATE; k += 2) {
+    const du = u - states[base + k];
+    const dv = v - states[base + k + 1];
+    if (du * du + dv * dv > RED_UV_DELTA * RED_UV_DELTA) return true;
+  }
+  return false;
+}
+
+/** Keeps (u, v) in each direction (reversed when `sign` is -1) where it lies farther out than the state kept there. */
+function keepOutermost(states: Float32Array, cell: number, u: number, v: number, sign: 1 | -1, first: boolean): void {
+  const base = cell * RED_STATE;
+  for (let k = 0; k < RED_DIRS; k++) {
+    const at = base + 2 * k;
+    if (first || sign * ((u - states[at]) * RED_DIR_U[k] + (v - states[at + 1]) * RED_DIR_V[k]) > 0) {
+      states[at] = u;
+      states[at + 1] = v;
+    }
+  }
+}
 
 export function areaLimitFor(rule: AreaRule, displayW: number, displayH: number): number {
   if (rule === 'frame') return 0.25 * displayW * displayH;
@@ -91,6 +125,8 @@ class Channel {
   open: Map<string, Segment> = new Map();
   extendedQueue: { t: number; dt: number }[] = [];
   extendedSum = 0;
+  nextExpiry = 0;
+  extendedPeak?: { rate: number; area: number; rect: Rect; rateIsMinimum: boolean };
   /** Per block, this frame's transitions up (or to red) less those down (or from red), in cells. */
   readonly net: Int16Array;
   /** Cells that made a transition in this frame. */
@@ -169,16 +205,14 @@ export class FlashAnalyzer {
   private lExt: Float32Array;
   private lDir: Int8Array;
   private lCounted: Uint8Array;
-  // red state: the reference saturated red of the current red run, the non red state farthest from it, the side of
-  // the last counted transition (0 none, 1 red, 2 other) and whether the next red sample starts a new red run
-  private rRedU: Float32Array;
-  private rRedV: Float32Array;
+  // red state: the outermost saturated reds and the outermost other states since the last counted transition, one per
+  // direction (see RED_DIRS), the side of that transition (0 none, 1 red, 2 other) and the colour of the last frame
+  private rReds: Float32Array;
   private rHasRed: Uint8Array;
-  private rOthU: Float32Array;
-  private rOthV: Float32Array;
+  private rOthers: Float32Array;
   private rHasOth: Uint8Array;
   private rSide: Uint8Array;
-  private rFresh: Uint8Array;
+  private rLast: Float32Array;
   private readonly doRed: boolean;
   private general: Channel;
   private red: Channel;
@@ -261,14 +295,12 @@ export class FlashAnalyzer {
     this.lCounted = new Uint8Array(n);
     this.doRed = format !== 'luminance';
     const rn = this.doRed ? n : 0;
-    this.rRedU = new Float32Array(rn);
-    this.rRedV = new Float32Array(rn);
+    this.rReds = new Float32Array(rn * RED_STATE);
     this.rHasRed = new Uint8Array(rn);
-    this.rOthU = new Float32Array(rn);
-    this.rOthV = new Float32Array(rn);
+    this.rOthers = new Float32Array(rn * RED_STATE);
     this.rHasOth = new Uint8Array(rn);
     this.rSide = new Uint8Array(rn);
-    this.rFresh = new Uint8Array(rn);
+    this.rLast = new Float32Array(rn * 2);
     this.general = new Channel('general', n, nBlocks);
     this.red = new Channel('red', this.doRed ? n : 0, this.doRed ? nBlocks : 0);
     const nWindows = (this.bW - this.winBW + 1) * (this.bH - this.winBH + 1);
@@ -352,6 +384,8 @@ export class FlashAnalyzer {
     const bW = this.bW;
     const gW = this.gridW;
     const nB = bW * this.bH;
+    this.extendThrough(gen, prevT, time);
+    if (doRed) this.extendThrough(red, prevT, time);
     gen.hist.fill(0);
     gen.levelTotal.fill(0);
     gen.maxLevel = 0;
@@ -376,7 +410,7 @@ export class FlashAnalyzer {
         if (d === 0) {
           if (v < lA[i]) lA[i] = v;
           if (v > lE[i]) lE[i] = v;
-          if (lE[i] - lA[i] >= GENERAL_DELTA) {
+          if (lE[i] - lA[i] >= MIN_SPAN) {
             if (v >= lE[i]) {
               lD[i] = 1; // rising from the low
             } else {
@@ -389,7 +423,7 @@ export class FlashAnalyzer {
           }
         } else if (d === 1) {
           if (v > lE[i]) lE[i] = v;
-          else if (lE[i] - v >= GENERAL_DELTA) {
+          else if (lE[i] - v >= MIN_SPAN) {
             lA[i] = lE[i];
             lE[i] = v;
             lD[i] = -1;
@@ -397,7 +431,7 @@ export class FlashAnalyzer {
           }
         } else {
           if (v < lE[i]) lE[i] = v;
-          else if (v - lE[i] >= GENERAL_DELTA) {
+          else if (v - lE[i] >= MIN_SPAN) {
             lA[i] = lE[i];
             lE[i] = v;
             lD[i] = 1;
@@ -407,7 +441,7 @@ export class FlashAnalyzer {
         if (lD[i] !== 0 && lC[i] === 0) {
           const span = lD[i] === 1 ? lE[i] - lA[i] : lA[i] - lE[i];
           const darker = lD[i] === 1 ? lA[i] : lE[i];
-          if (span >= GENERAL_DELTA && darker < darkLimit) {
+          if (span >= MIN_SPAN && darker < darkLimit) {
             lC[i] = 1;
             gen.push(i, f);
             gen.net[block] += lD[i];
@@ -442,62 +476,32 @@ export class FlashAnalyzer {
           isRed = r / s >= RED_RATIO ? 1 : 0;
         }
         // A red transition (WCAG 2.2 working definition): a move of more than 0.2 in u'v' between a saturated red
-        // state and another state. Each side keeps its extreme (the most saturated red; the other state farthest
-        // from that red), and a transition is counted each time the colour crosses to the other side.
-        const T2 = RED_UV_DELTA * RED_UV_DELTA;
-        if (isRed) {
-          const du = u - this.rOthU[i];
-          const dv = w - this.rOthV[i];
-          if (this.rHasOth[i] && this.rSide[i] !== 1 && du * du + dv * dv > T2) {
+        // state and another state. It is counted when the colour is far enough from any state of the other side seen
+        // since the last counted transition, and the counted transitions swap sides. One remembered colour per side
+        // is not enough: an old extreme hides later flashes between two new colours, and a new one forgets a peak
+        // when a single frame dips across the 0.8 line.
+        if (this.rSide[i] && !red.expire(i, this.times, cutoff)) this.rSide[i] = 0;
+        // the states are kept as 32 bit numbers, so compare the same
+        u = Math.fround(u);
+        w = Math.fround(w);
+        const seen = isRed ? this.rHasRed[i] : this.rHasOth[i];
+        if (!seen || u !== this.rLast[2 * i] || w !== this.rLast[2 * i + 1]) {
+          this.rLast[2 * i] = u;
+          this.rLast[2 * i + 1] = w;
+          const own = isRed ? this.rReds : this.rOthers;
+          const hasOwn = isRed ? this.rHasRed : this.rHasOth;
+          const hasOther = isRed ? this.rHasOth : this.rHasRed;
+          const side = isRed ? 1 : 2;
+          if (hasOther[i] && this.rSide[i] !== side && farFrom(isRed ? this.rOthers : this.rReds, i, u, w)) {
             red.push(i, f);
-            red.net[block]++;
+            red.net[block] += isRed ? 1 : -1;
             red.changed++;
-            this.rSide[i] = 1;
-            this.rRedU[i] = u;
-            this.rRedV[i] = w;
-            this.rHasRed[i] = 1;
-            this.rFresh[i] = 0;
-          } else if (!this.rHasRed[i] || this.rFresh[i]) {
-            this.rRedU[i] = u;
-            this.rRedV[i] = w;
-            this.rHasRed[i] = 1;
-            this.rFresh[i] = 0;
-          } else {
-            const su = u - D65_UV[0], sv = w - D65_UV[1];
-            const ou = this.rRedU[i] - D65_UV[0], ov = this.rRedV[i] - D65_UV[1];
-            if (su * su + sv * sv > ou * ou + ov * ov) {
-              this.rRedU[i] = u;
-              this.rRedV[i] = w;
-            }
+            this.rSide[i] = side;
+            hasOther[i] = 0;
+            hasOwn[i] = 0;
           }
-        } else {
-          const du = u - this.rRedU[i];
-          const dv = w - this.rRedV[i];
-          const d2 = du * du + dv * dv;
-          if (this.rHasRed[i] && this.rSide[i] !== 2 && d2 > T2) {
-            red.push(i, f);
-            red.net[block]--;
-            red.changed++;
-            this.rSide[i] = 2;
-            this.rOthU[i] = u;
-            this.rOthV[i] = w;
-            this.rHasOth[i] = 1;
-            this.rFresh[i] = 1;
-          } else if (!this.rHasOth[i]) {
-            this.rOthU[i] = u;
-            this.rOthV[i] = w;
-            this.rHasOth[i] = 1;
-          } else {
-            // keep the other state farthest from the red reference (or from pure red before any red is seen)
-            const refU = this.rHasRed[i] ? this.rRedU[i] : PURE_RED_UV[0];
-            const refV = this.rHasRed[i] ? this.rRedV[i] : PURE_RED_UV[1];
-            const a = (u - refU) ** 2 + (w - refV) ** 2;
-            const b = (this.rOthU[i] - refU) ** 2 + (this.rOthV[i] - refV) ** 2;
-            if (a > b) {
-              this.rOthU[i] = u;
-              this.rOthV[i] = w;
-            }
-          }
+          keepOutermost(own, i, u, w, isRed ? 1 : -1, hasOwn[i] === 0);
+          hasOwn[i] = 1;
         }
         const rc = red.expire(i, this.times, cutoff);
         red.hist[rc * nB + block]++;
@@ -560,7 +564,7 @@ export class FlashAnalyzer {
   }
 
   /** Largest window area of cells with count >= level; fills `best` with its block position. */
-  private windowMax(best: { x: number; y: number }): number {
+  private windowMax(best: { x: number; y: number }, counts: Uint8Array, level: number, total: number): number {
     this.sumBlocks(this.cum);
     let max = -1;
     for (let y = 0; y + this.winBH <= this.bH; y++) {
@@ -573,7 +577,32 @@ export class FlashAnalyzer {
         }
       }
     }
-    return Math.max(0, max) * this.cellArea;
+    // A field starting between block rows or columns can include both
+    // edges of a flash that no block-aligned field contains. Refine at
+    // cell spacing when that can change the rate or the reported area.
+    const width = Math.min(this.gridW, this.winBW * BLOCK_CELLS);
+    const height = Math.min(this.gridH, this.winBH * BLOCK_CELLS);
+    // Shifting by one cell adds at most one row and one column.
+    const couldCross = max * this.cellArea <= this.areaLimit && (max + width + height) * this.cellArea > this.areaLimit;
+    if (max < total && max < width * height && (level === FAIL_TRANSITIONS || couldCross)) {
+      const columns = new Int32Array(this.gridW);
+      for (let y = 0; y < this.gridH; y++) {
+        let sum = 0;
+        for (let x = 0; x < this.gridW; x++) {
+          if (counts[y * this.gridW + x] >= level) columns[x]++;
+          if (y >= height && counts[(y - height) * this.gridW + x] >= level) columns[x]--;
+          if (y + 1 < height) continue;
+          sum += columns[x];
+          if (x >= width) sum -= columns[x - width];
+          if (x + 1 >= width && sum > max) {
+            max = sum;
+            best.x = (x + 1 - width) / BLOCK_CELLS;
+            best.y = (y + 1 - height) / BLOCK_CELLS;
+          }
+        }
+      }
+    }
+    return max * this.cellArea;
   }
 
   /**
@@ -638,7 +667,7 @@ export class FlashAnalyzer {
       const needArea7 = k === FAIL_TRANSITIONS;
       const canExceed = total * this.cellArea > limit;
       if ((rate === 0 && canExceed) || needArea7) {
-        const area = total > 0 ? this.windowMax(pos) : 0;
+        const area = total > 0 ? this.windowMax(pos, ch.count, k, total) : 0;
         const rect = this.blockRect(pos.x, pos.y);
         if (k === FAIL_TRANSITIONS) {
           area7 = area;
@@ -685,15 +714,43 @@ export class FlashAnalyzer {
       ...peak,
       rect: rect7,
     });
-    // extended flashing (IRIS extended failure, BT.1702 five second note): warn only
-    const q = ch.extendedQueue;
-    if (rate >= EXTENDED_TRANSITIONS) {
-      q.push({ t: time, dt });
-      ch.extendedSum += dt;
-    }
-    while (q.length && q[0].t <= time - EXTENDED_WINDOW + EPS) ch.extendedSum -= q.shift()!.dt;
-    this.track(ch, 'extended-flashing', ch.extendedSum >= EXTENDED_SECONDS - EPS, 'warn', time, peak);
+    ch.extendedPeak = rate >= EXTENDED_TRANSITIONS ? peak : undefined;
     return { rate, area7, spatialRate: whole.rate, spatialArea: whole.area };
+  }
+
+  // Between pictures the rate can only drop, when a transition turns one second old.
+  // Check those instants before adding the new picture. At steady frame rates they
+  // coincide with picture boundaries, so no extra area searches are needed.
+  private extendThrough(ch: Channel, start: number, time: number): void {
+    if (!ch.extendedPeak) return;
+    let end = time;
+    while (ch.nextExpiry < this.frame) {
+      const stamp = this.times[ch.nextExpiry];
+      if (stamp + 1 >= time - EPS) break;
+      ch.nextExpiry++;
+      if (stamp + 1 <= start + EPS) continue;
+      this.cum.fill(0);
+      let total = 0;
+      for (let i = 0; i < this.nCells; i++) {
+        if (ch.expire(i, this.times, stamp + EPS) < EXTENDED_TRANSITIONS) continue;
+        const x = Math.floor((i % this.gridW) / BLOCK_CELLS);
+        const y = Math.floor(i / this.gridW / BLOCK_CELLS);
+        this.cum[y * this.bW + x]++;
+        total++;
+      }
+      if (total * this.cellArea <= this.areaLimit ||
+          this.windowMax({ x: 0, y: 0 }, ch.count, EXTENDED_TRANSITIONS, total) <= this.areaLimit) {
+        end = stamp + 1;
+        break;
+      }
+    }
+    const q = ch.extendedQueue;
+    q.push({ t: end, dt: end - start });
+    ch.extendedSum += end - start;
+    const cutoff = end - EXTENDED_WINDOW;
+    while (q.length && q[0].t <= cutoff) ch.extendedSum -= q.shift()!.dt;
+    const overhang = Math.max(0, cutoff - (q[0].t - q[0].dt));
+    this.track(ch, 'extended-flashing', ch.extendedSum - overhang >= EXTENDED_SECONDS - EPS, 'warn', end, ch.extendedPeak);
   }
 
   private blockRect(bx: number, by: number): Rect {
@@ -747,14 +804,18 @@ export class FlashAnalyzer {
     }
   }
 
-  /** Finishes the analysis and returns the report. */
-  finish(): Report {
+  /** End time in seconds includes the last frame hold. Estimate it when the decoder has no duration. */
+  finish(endTime?: number): Report {
     if (this.finished) return this.finished;
     const frames = this.frame;
     const first = frames ? this.times[0] : 0;
     const last = frames ? this.times[frames - 1] : 0;
-    const duration = frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
-    const fps = frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
+    const knownEnd = frames > 0 && endTime !== undefined && Number.isFinite(endTime) && endTime > last;
+    const duration = knownEnd ? endTime - first
+      : frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
+    const fps = knownEnd ? frames / duration : frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
+    // The last picture is held too.
+    for (const ch of [this.general, this.red]) this.extendThrough(ch, last, first + duration);
     const reasons: Reason[] = [];
     const windows: WorstWindow[] = [];
     const describe = (s: Segment): string => {

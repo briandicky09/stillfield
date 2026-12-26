@@ -314,3 +314,200 @@ test('a coverage reason from the source makes the report incomplete and at least
   b.addReason({ code: 'incomplete', level: 'warn', message: 'x' });
   assert.equal(b.finish().verdict, 'fail');
 });
+
+test('an earlier red shade cannot mask later red flashes at nearly constant luminance', () => {
+  const initial = [255, 0, 120];
+  const orange = [220, 110, 0];
+  const purple = [225, 0, 255];
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 200, displayHeight: 200, fps: 24 });
+  a.push([127, 127, 127], 0);
+  a.push(initial, 0.1);
+  for (let i = 0; i < 9; i++) a.push(i % 2 ? orange : purple, 2 + i / 24);
+  const r = a.finish();
+  assert.equal(r.general.maxFlashesPerSecond, 0);
+  assert.equal(r.red.maxFlashesPerSecond, 4);
+  assert.equal(r.wcag231, 'fail');
+});
+
+function alternatingColours(a: number[], b: number[], hold = 1): Report {
+  const analyzer = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 200, displayHeight: 200, fps: 24 });
+  for (let i = 0; i < 48; i++) analyzer.push(Math.floor(i / hold) % 2 ? b : a, i / 24);
+  return analyzer.finish();
+}
+
+test('red flash near misses below the chromaticity and saturation limits stay safe', () => {
+  // These saturated red and non red states are 0.194 apart in u'v', under the strict more than 0.2 rule. Their
+  // luminance difference is 0.006, so the general flash rule is quiet too.
+  const underUv = alternatingColours([255, 0, 120], [225, 0, 255]);
+  assert.equal(underUv.general.maxFlashesPerSecond, 0);
+  assert.equal(underUv.red.maxFlashesPerSecond, 0);
+  assert.equal(underUv.wcag231, 'pass');
+
+  // These states are 0.203 apart, but neither is saturated red: the first has R/(R+G+B) = 0.797, just under 0.8.
+  // Their luminance difference is 0.081, also under the general flash threshold.
+  const underSaturation = alternatingColours([255, 100, 100], [225, 0, 255]);
+  assert.equal(underSaturation.general.maxFlashesPerSecond, 0);
+  assert.equal(underSaturation.red.maxFlashesPerSecond, 0);
+  assert.equal(underSaturation.wcag231, 'pass');
+
+  // The same red as above against grey is 0.205 apart, just over the chromaticity limit, and still nearly constant
+  // in luminance. It must not be lost with the near misses.
+  const overUv = alternatingColours([255, 0, 120], [127, 127, 127]);
+  assert.equal(overUv.general.maxFlashesPerSecond, 0);
+  assert.ok(overUv.red.maxFlashesPerSecond > 3);
+  assert.equal(overUv.wcag231, 'fail');
+});
+
+test('exactly three opposing red flashes a second stays at the limit', () => {
+  // A change every four frames at 24 fps makes six opposing transitions, three flashes, in one second.
+  const r = alternatingColours([255, 0, 120], [127, 127, 127], 4);
+  assert.equal(r.general.maxFlashesPerSecond, 0);
+  assert.equal(r.red.maxFlashesPerSecond, 3);
+  assert.equal(r.wcag231, 'pass');
+  assert.ok(r.reasons.some((x) => x.code === 'red-at-limit' && x.level === 'warn'));
+});
+
+test('a short step between two reds or two other colours does not hide the change around it', () => {
+  // Each step is under 0.2 in u'v', so only a colour seen earlier in the same second is far enough away.
+  const RED = [255, 0, 0];
+  const GREY = [127, 127, 127];
+  const LIGHT = [255, 100, 100]; // just under the saturated red ratio
+  const PALE = [255, 89, 89]; // just over it
+  const cycles: [number, number[][], number][] = [
+    [24, [RED, LIGHT, PALE, GREY, PALE, LIGHT], 4],
+    [24, [RED, LIGHT, PALE, GREY, GREY, RED], 4],
+    [24, [GREY, PALE, LIGHT, RED, RED, GREY], 4],
+    [32, [GREY, [255, 150, 150], PALE, LIGHT, RED, LIGHT, PALE, [255, 150, 150]], 4],
+  ];
+  for (const [fps, cycle, flashes] of cycles) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 200, displayHeight: 200, fps });
+    for (let i = 0; i < fps * 2; i++) a.push(cycle[i % cycle.length], i / fps);
+    const r = a.finish();
+    assert.equal(r.red.maxFlashesPerSecond, flashes, JSON.stringify(cycle));
+    assert.equal(r.wcag231, 'fail');
+  }
+});
+
+/** Counts red transitions of one pixel with every state kept, straight from SPEC.md section 5 step 3. */
+function slowRedCount(frames: number[][], fps: number): number {
+  const lin = (v: number) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+  const times: number[] = [];
+  let reds: number[][] = [];
+  let others: number[][] = [];
+  let side = 0;
+  let most = 0;
+  frames.forEach((c, i) => {
+    const t = i / fps;
+    while (times.length && times[0] <= t - 1 + 1e-6) times.shift();
+    if (!times.length) side = 0;
+    const [r, g, b] = c.map(lin);
+    const X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
+    const Y = 0.2126729 * r + 0.7151522 * g + 0.072175 * b;
+    const Z = 0.0193339 * r + 0.119192 * g + 0.9503041 * b;
+    const d = X + 15 * Y + 3 * Z;
+    const uv = [(4 * X) / d, (9 * Y) / d];
+    const red = r / (r + g + b) >= 0.8;
+    const now = red ? 1 : 2;
+    const far = (red ? others : reds).some((p) => Math.hypot(p[0] - uv[0], p[1] - uv[1]) > 0.2);
+    if (far && side !== now) {
+      side = now;
+      reds = [];
+      others = [];
+      times.push(t);
+      most = Math.max(most, times.length);
+    }
+    (red ? reds : others).push(uv);
+  });
+  return most;
+}
+
+test('the red tracker counts what a tracker that keeps every state counts', () => {
+  let seed = 7;
+  const next = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed >>> 8) % n;
+  };
+  const palette = [
+    [255, 0, 0], [255, 100, 100], [255, 89, 89], [255, 150, 150], [127, 127, 127], [255, 0, 120], [225, 0, 255],
+    [220, 110, 0], [200, 30, 40], [255, 255, 255], [90, 0, 0], [0, 80, 200],
+  ];
+  const wrong: string[] = [];
+  for (let n = 0; n < 600; n++) {
+    const fps = [24, 30, 60][next(3)];
+    const colour = () => (n % 2 ? palette[next(palette.length)] : [40 + next(216), next(256), next(256)]);
+    const cycle = Array.from({ length: 2 + next(7) }, colour);
+    const frames = Array.from({ length: fps * 2 }, (_, i) => cycle[i % cycle.length]);
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', displayWidth: 4, displayHeight: 4, fps, areaRule: 'frame' });
+    frames.forEach((c, i) => a.push(c, i / fps));
+    const got = a.finish().red.maxFlashesPerSecond;
+    // The history of a cell is limited, so high rates are reported as minimums.
+    const want = slowRedCount(frames, fps) / 2;
+    if (want <= 5 ? got !== want : got < 4) wrong.push(`${fps} fps, ${JSON.stringify(cycle)}: ${got}, not ${want}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('two flashing strips fit in one field starting halfway between block rows', () => {
+  const width = 172, height = 260;
+  const on = new Uint8Array(width * height * 3);
+  for (const y of [2, 194]) on.fill(255, y * width * 3, (y + 64) * width * 3);
+  const off = new Uint8Array(on.length);
+  const a = new FlashAnalyzer({ width, height, format: 'rgb', fps: 24 });
+  for (let i = 0; i < 24; i++) a.push(Math.floor(i / 3) % 2 ? on : off);
+  // Directly count the lit pixels at every possible vertical field position.
+  let best = 0;
+  for (let top = 0; top + 256 <= height; top++) {
+    let area = 0;
+    for (let p = top * width; p < (top + 256) * width; p++) if (on[3 * p]) area++;
+    best = Math.max(best, area);
+  }
+  const r = a.finish();
+  assert.equal(best, 22016);
+  assert.equal(r.general.maxAreaOverRate, best);
+  assert.equal(r.wcag231, 'fail');
+  assert.equal(r.worstWindows[0].region.y, 2);
+});
+
+test('a long hold before the fourth transition is not sustained flashing', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
+  a.push([0], 0);
+  for (let i = 0; i < 5; i++) {
+    // Four transitions fit only near the end of the hold and briefly at the next burst.
+    const start = 1.1 * i;
+    a.push([1], start + 0.01);
+    a.push([0], start + 0.02);
+    a.push([1], start + 0.03);
+    a.push([0], start + 0.9);
+  }
+  assert.equal(a.finish().reasons.some((r) => r.code === 'extended-flashing'), false);
+});
+
+test('a qualifying rate can reach four seconds between frames', () => {
+  const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', sampled: false });
+  for (let i = 0; i <= 19; i++) a.push([i % 2], i / 4);
+  // The fourth transition at 1 s starts the run. The transition at 4 s
+  // expires at 5 s, before the next frame arrives.
+  a.push([1], 5.5);
+  assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing' && r.end === 5));
+});
+
+test('the hold of the last frame counts toward sustained flashing', () => {
+  for (const fps of [24, 25, 30, 50, 60]) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', fps });
+    // Two flashes a second. The fourth transition comes at 1 s, and the clip ends four seconds later.
+    for (let i = 0; i < 5 * fps; i++) a.push([Math.floor((4 * i) / fps + 1e-9) % 2], i / fps);
+    assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing'), `${fps} fps`);
+  }
+});
+
+test('a luminance change of exactly 0.1 counts in both directions', () => {
+  function screen(low: number, high: number) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', fps: 10 });
+    for (let i = 0; i < 8; i++) a.push([i % 2 ? high : low]);
+    return a.finish().wcag231;
+  }
+  assert.equal(screen(0.4, 0.499999), 'pass');
+  assert.equal(screen(0.8, 0.9), 'pass');
+  assert.equal(screen(0.4, 0.5), 'fail');
+  assert.equal(screen(0.7, 0.6), 'fail');
+});

@@ -58,16 +58,17 @@ test('a short burst of fast frames in a variable frame rate MP4 sets the fastest
   assert.ok(gl && Math.abs(gl.maxFps - 30) < 0.01, String(gl?.maxFps));
 });
 
-/** The movie box of an MP4 with one video track, from its frame durations in milliseconds. */
-function movie(durations: number[]): Uint8Array {
+/** The movie box of an MP4 with one video track, from its frame durations in milliseconds and any display offsets. */
+function movie(durations: number[], offsets?: number[]): Uint8Array {
   const u32 = (...v: number[]) => {
     const b = Buffer.alloc(v.length * 4);
-    v.forEach((x, i) => b.writeUInt32BE(x, i * 4));
+    v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
     return b;
   };
   const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
   const stts = box('stts', u32(0, durations.length, ...durations.flatMap((d) => [1, d])));
-  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts))));
+  const ctts = offsets ? [box('ctts', u32(0, offsets.length, ...offsets.flatMap((d) => [1, d])))] : [];
+  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...ctts))));
 }
 
 test('short frames between long ones set the fastest rate, so a strobe is not taken for a slow video', () => {
@@ -94,4 +95,99 @@ test('a WebM with short frames between long ones is not taken for its average ra
   // a constant rate whose times are rounded to 1 ms, stored out of order, stays what it is
   const steady = await detectFrameRate(file(Array.from({ length: 60 }, (_, i) => Math.round(((i ^ 1) * 1000) / 45)), 1 / 45));
   assert.equal(steady!.maxFps, steady!.fps);
+});
+
+test('fragmented MP4 with samples in the movie box still has unknown frame rate', async () => {
+  // Without empty_moov, the sample table describes only the first group of pictures.
+  // The first second plays at 24 fps and the rest at 48 fps.
+  const file = make('rate-frag-initial.mp4', '48', [
+    '-vf', 'setpts=N+min(N\\,24)', '-vsync', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
+  ]);
+  assert.equal(await detectFrameRate(await openAsBlob(file)), null);
+});
+
+test('three brief frames count even with other short frames between them', () => {
+  // A 25 fps clip with four 10 ms flashes. The 25 ms frames are also under
+  // two thirds of the median but should not hide the faster flashes.
+  const rate = mp4Rate(movie([...Array(32).fill(40), ...Array(4).fill([10, 40, 25, 40]).flat()]))!;
+  assert.equal(rate.fps, 25);
+  assert.equal(rate.maxFps, 100);
+});
+
+test('Matroska block times count when TrackType comes before TrackNumber', async () => {
+  const header = timedRgbHeader(2, 2, 1 / 25);
+  const offset = header.indexOf(Buffer.from('d7810173c58101838101', 'hex'));
+  assert.ok(offset >= 0);
+  header.set(Buffer.from('83810173c58101d78101', 'hex'), offset);
+  const times = [0, 40, 80, 90, 100, 110, 120, 160, 200];
+  const file = new Blob([header, ...times.map((ms, i) => Buffer.concat([
+    timedRgbFrameHeader(12, ms * 1000, ((times[i + 1] ?? 240) - ms) * 1000), Buffer.alloc(12),
+  ]))]);
+  const rate = await detectFrameRate(file);
+  assert.ok(rate && rate.maxFps > 60, JSON.stringify(rate));
+});
+
+test('reordered MP4 frames use presentation intervals for the sampling warning', async () => {
+  const base = make('rate-reorder-base.mp4', '25', [
+    '-c:v', 'libx264', '-x264-params', 'bframes=2:b-adapt=0', '-video_track_timescale', '1000',
+  ]);
+  // Leave the decode clock alone. Delay every other picture in the first
+  // second by 30 ms, so it shows for only 10 ms before the next picture.
+  const file = join(OUT, 'rate-reorder.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', base, '-c', 'copy',
+    '-bsf:v', "setts=pts='PTS+30*lt(PTS,1000)*mod(PTS/40,2)'", '-video_track_timescale', '1000', file],
+    { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const packets = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'packet=pts', '-of', 'json', file], { encoding: 'utf8' });
+  const pts: number[] = JSON.parse(packets.stdout).packets.map((p: { pts: number }) => p.pts);
+  assert.ok(pts.some((t, i) => t < pts[i - 1]));
+  assert.deepEqual(pts.sort((a, b) => a - b).slice(0, 7), [0, 70, 80, 150, 160, 230, 240]);
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.equal(rate?.fps, 25);
+  assert.equal(rate?.maxFps, 100);
+});
+
+test('unusual display offsets do not hide the rate', () => {
+  const steady = Array(60).fill(20);
+  const read = (offsets: number[], durations = steady) => mp4Rate(movie(durations, offsets));
+  // QuickTime files have negative offsets in version 0, which calls them unsigned.
+  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, container: 'mp4' });
+  // Frames without an offset are shown at their decode time.
+  for (const some of [[], [0, 0, 0]]) assert.equal(read(some)?.maxFps, 50);
+  // Two frames at one time show as one, and a frame without a duration shifts no other.
+  assert.equal(read([20, ...Array(59).fill(0)])?.fps, 50);
+  assert.equal(read(Array(61).fill(0), [20, 0, ...Array(59).fill(20)])?.maxFps, 50);
+});
+
+test('a double speed movie edit cannot use the unedited sampling rate', async () => {
+  for (const ext of ['mp4', 'mov']) {
+    const file = make('rate-edit.' + ext, '40', ['-c:v', 'libx264', '-bf', '0', '-use_editlist', '1']);
+    const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+    const edit = data.indexOf('elst');
+    assert.ok(edit > 0);
+    assert.equal(data.readUInt32BE(edit + 8), 1);
+    const rate = edit + (data[edit + 4] === 1 ? 28 : 20);
+    assert.equal(data.readUInt32BE(rate), 65536);
+    data.writeUInt32BE(2 * 65536, rate);
+    assert.equal(await detectFrameRate(new Blob([data])), null);
+  }
+});
+
+test('a video that starts after its sound keeps its rate', async () => {
+  // The delay is an empty entry in the edit list, before the entry for the video.
+  const video = make('rate-delay-video.mp4', '25', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']);
+  const file = join(OUT, 'rate-delay.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=d=3', '-itsoffset', '0.2', '-i', video,
+    '-map', '1:v', '-map', '0:a', '-c:v', 'copy', '-c:a', 'aac', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  const edit = data.indexOf('elst');
+  assert.equal(data.readUInt32BE(edit + 8), 2);
+  assert.equal(data.readInt32BE(edit + (data[edit + 4] === 1 ? 24 : 16)), -1);
+  const rate = await detectFrameRate(new Blob([data]));
+  assert.ok(rate && Math.abs(rate.fps - 25) < 0.01, String(rate?.fps));
+  // Two entries that both show video can cut a hold short.
+  data.writeInt32BE(0, edit + (data[edit + 4] === 1 ? 24 : 16));
+  if (data[edit + 4] === 1) data.writeInt32BE(0, edit + 20);
+  assert.equal(await detectFrameRate(new Blob([data])), null);
 });

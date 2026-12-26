@@ -132,10 +132,11 @@ blinking detail does not trigger it.
    When the signal reverses by 0.1 or more from the running extreme, that extreme is confirmed and a new leg
    starts. Small wobbles under 0.1 never start a leg; slow fades are one leg each.
 3. **Red transitions**, per cell. Each state is either saturated red (R/(R+G+B) >= 0.8, linear, above the black
-   floor) or other. The tracker keeps an extreme for each side: the most saturated red of the current red run
-   (farthest from D65 in u'v') and the other state farthest from that red. A transition is counted when the colour
-   crosses to the other side and its u'v' distance from that side's extreme is more than 0.2; then the sides
-   swap. So a red flash that starts from a pink in between (within 0.2 of both red and grey) and smooth multi frame
+   floor) or other. A transition is counted when the colour is
+   more than 0.2 in u'v' from any state of the other side seen since the last counted transition, and counted
+   transitions swap sides. When a second passes without one, the next can go either way. The tracker keeps the
+   outermost states of each side in 8 directions instead of all of them, so a pair up to 0.2019 apart (0.9 %) can
+   be overlooked. So a red flash that starts from a pink in between (within 0.2 of both red and grey) and smooth multi frame
    red fades are both counted (proof clips `fail-red-pink-start`, `fail-red-smooth-4hz`).
 4. **Counting.** Each cell keeps the timestamps of its recent transitions. Time is the frame timestamp in seconds
    (variable frame rate is fine). A cell's count at time t is the number of its transitions with timestamp in
@@ -145,7 +146,8 @@ blinking detail does not trigger it.
 5. **Area.** On every frame, for each count level k, the cells with count >= k are summed into 4 x 4 CSS px blocks
    (2 x 2 cells) and a summed area table finds the window holding the most such area. The window is the 341 x 256
    CSS px field rounded up to whole blocks (344 x 256 CSS px at 1:1, never smaller than the field, so the search
-   is slightly conservative), placed at 4 CSS px steps; in `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
+   is slightly conservative), placed at 4 CSS px steps. When a position between blocks could change the field rate
+   or the area at 7 transitions, the search also checks every cell position (2 CSS px steps). In `frame` mode it is the whole frame. The **field rate** at time t is the largest k for which that area is over the limit. This is
    "the flashes of a region at least as big as the limit".
 6. **Flashes that change place, warning only.** WCAG does not say whether flashes in different places of one field
    count together: w3c/wcag discussion 5189 asks that question and is unanswered, while Jordan (2025) says a proper
@@ -271,7 +273,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   opened without blocking; any other local image is named as not read. Each of these is a coverage warning, so
   such a page never reads as a plain pass.
 - **Web page (browser)**: never plays dropped media. It reads the frame rate from the container (MP4 and MOV
-  sample durations; WebM and Matroska DefaultDuration) and by default seeks to the middle of every frame at that
+  sample durations and composition offsets; WebM and Matroska DefaultDuration) and by default seeks to the middle of every frame at that
   rate, up to 60 fps. The fastest rate is the shortest frame duration held for 3 frames in a row, or by 3 frames
   within one second when they are much shorter than the typical frame, so a short burst of fast frames counts, and so
   do short flashes between long frames. In WebM and Matroska it is read from the times of the frames, because

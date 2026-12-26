@@ -45,6 +45,8 @@ export interface Source {
   expected?: { duration: number | null; frames: number | null; capped: boolean };
   /** Filled in while decoding (video only). */
   status?: DecodeStatus;
+  /** Exact playback end for sources with explicit frame delays. */
+  endTime?: number;
   /** Reasons the source found while producing frames (read after the frames have been consumed). */
   reasons?: import('../core/types.ts').Reason[];
   /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
@@ -182,22 +184,15 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   const gif = decodeGif(new Uint8Array(readFileSync(file)), { background: opts.background });
   const d = resolveDisplay(display, gif.width, gif.height, 'gif');
   const loop = opts.loop ?? true;
-  const seq = loop
-    ? loopGifFrames(gif)
-    : (() => {
-        let t = 0;
-        const s = gif.frames.map((_, i) => {
-          const e = { frame: i, t };
-          t += gif.delays[i];
-          return e;
-        });
-        if (gif.frames.length > 1) s.push({ frame: gif.frames.length - 1, t: t - 1e-3 });
-        return s;
-      })();
+  const seq = loopGifFrames(loop ? gif : { ...gif, loopCount: null });
+  // loopGifFrames adds an end marker for callers without explicit hold times.
+  if (gif.frames.length > 1) seq.pop();
   const notes: string[] = [];
   const total = gif.delays.reduce((a, b) => a + b, 0);
+  const loops = seq.length / gif.frames.length;
+  const endTime = loops * total;
   if (loop && gif.loopCount !== null && gif.frames.length > 1) {
-    notes.push(`GIF screened while looping: ${(seq[seq.length - 1].t).toFixed(2)} s, ${Math.round(seq[seq.length - 1].t / total)} loops of ${total.toFixed(2)} s.`);
+    notes.push(`GIF screened while looping: ${endTime.toFixed(2)} s, ${loops} loops of ${total.toFixed(2)} s.`);
   } else if (gif.frames.length > 1) {
     notes.push(`GIF plays once (${total.toFixed(2)} s).`);
   }
@@ -220,7 +215,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     for (const s of seq) yield { data: gif.frames[s.frame], t: s.t };
   })();
   const fps = gif.frames.length / Math.max(total, 1e-3);
-  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, notes, sampled: false, reasons, transparent: gif.transparent, frames };
+  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, endTime, notes, sampled: false, reasons, transparent: gif.transparent, frames };
 }
 
 function naturalSort(a: string, b: string): number {
@@ -254,9 +249,13 @@ function readPng(file: string): PNG {
   return PNG.sync.read(buf);
 }
 
+export function pngFiles(path: string): string[] {
+  return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
+}
+
 function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number]): Source {
   const files = statSync(path).isDirectory()
-    ? readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).sort(naturalSort).map((f) => join(path, f))
+    ? pngFiles(path).sort(naturalSort)
     : [path];
   if (!files.length) throw new Error(`no .png files in ${path}`);
   const first = readPng(files[0]);

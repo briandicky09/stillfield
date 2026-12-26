@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Stillfield command line. Exit codes: 0 no failure found, 1 a failure (or a warning with --strict), 2 could not run
 // (or could not read the whole file and found no failure in the part it read).
-import { statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
-import { fix, screen, toSarif } from './node/screen.ts';
-import { parseDisplay } from './node/sources.ts';
+import { defaultFixPath, fix, sameFile, screen, toSarif } from './node/screen.ts';
+import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
 Screens video, GIFs, PNG sequences and web pages for flashing over the WCAG 2.2 SC 2.3.1 thresholds.
@@ -29,7 +31,7 @@ Options
                          video full screen at 1024x768, GIFs and images at their own size, pages 1024x768)
   --area <rule>          wcag (default, 25% of any 341x256 field), understanding (87,296 CSS px), frame (25% of frame)
   --fix                  write a reduced flash version (video or GIF) and screen the written file again
-  --fix-out <file>       where to write it (default <name>.reduced.mp4 or .gif next to the input; one input only)
+  --fix-out <file>       where --fix writes it (default <name>.reduced.mp4 or .gif next to the input; one input only)
   --fps <n>              frame rate for PNG folders and web pages (default 30)
   --duration <s>         seconds to record a web page (default 10)
   --settle <s>           seconds to let a web page settle first (default 1)
@@ -59,6 +61,24 @@ function num(name: string, v: string | undefined, positive = false): number | un
     throw new Error(`--${name} must be a ${positive ? 'positive' : 'non negative'} number (got "${v}")`);
   }
   return n;
+}
+
+// New outputs have no inode yet. Resolve their containing folders and
+// follow any dangling links before comparing the names we plan to create.
+function destination(path: string): string {
+  const seen = new Set<string>();
+  while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    if (seen.has(path)) throw new Error(`circular output link: ${path}`);
+    seen.add(path);
+    path = resolve(realFolder(path), readlinkSync(path));
+  }
+  return join(realFolder(path), basename(path));
+}
+
+/** The folder of a path without links. One that does not exist is reported later, for its own input only. */
+function realFolder(path: string): string {
+  const folder = dirname(path);
+  return existsSync(folder) ? realpathSync.native(folder) : resolve(folder);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -108,8 +128,42 @@ async function main(argv: string[]): Promise<number> {
   }
   const area = (values.area ?? 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`--area must be wcag, understanding or frame`);
+  if (fixOut !== undefined && !values.fix) throw new Error('--fix-out only names the file; add --fix to write it');
   if (values.fix && fixOut && inputs.length > 1) {
     throw new Error('--fix-out names one file; with several inputs leave it out (each gets <name>.reduced next to it)');
+  }
+  // A glob can include an earlier export. Check the whole batch before the
+  // first write, while every input still names the file the user supplied.
+  const reserved = inputs.filter((input) => !isUrl(input));
+  const outputs = values.fix ? reserved.map((input) => fixOut ?? defaultFixPath(input)) : [];
+  // A local page can be given as a file URL. It is still an input even
+  // when --fix rejects it and the command writes an empty report.
+  for (const input of inputs) {
+    if (!/^file:\/\//i.test(input)) continue;
+    try {
+      reserved.push(fileURLToPath(input));
+    } catch {
+      // Not a file on this computer. The input itself reports that below.
+    }
+  }
+  if (values.out) outputs.push(values.out);
+  if (values.sarif && !sarifStdout) outputs.push(values.sarif);
+  // A sequence names a directory, but each frame is an input too.
+  if (outputs.length) {
+    for (const input of inputs) {
+      if (!isUrl(input) && statSync(input, { throwIfNoEntry: false })?.isDirectory()) {
+        for (const frame of pngFiles(input)) reserved.push(frame);
+      }
+    }
+  }
+  const destinations = new Set<string>();
+  for (const output of outputs) {
+    const dest = outputs.length > 1 ? destination(output) : output;
+    if (destinations.has(dest) || reserved.some((path) => sameFile(output, path))) {
+      throw new Error(`refusing to overwrite an input or another output with ${output}`);
+    }
+    destinations.add(dest);
+    reserved.push(output);
   }
   const opts = {
     display: parseDisplay(values.display ?? values.viewport),
@@ -160,7 +214,7 @@ async function main(argv: string[]): Promise<number> {
                   'Have it reviewed before use, frame by frame or by someone who is not photosensitive; this is not a certification.',
           );
         }
-        reports.push(res.after);
+        reports.push(res.before, res.after);
       } else {
         report = await screen(input, opts);
         reports.push(report);
@@ -203,10 +257,16 @@ function quietLine(r: Report): string {
   return `${r.verdict.toUpperCase()} ${r.media.source}`;
 }
 
+// A pipe can still have a large JSON report queued when main returns.
+// Wait for both streams before exiting, without waiting on page timers.
+function exitAfterOutput(code: number): void {
+  process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
+}
+
 main(process.argv.slice(2)).then(
-  (c) => process.exit(c),
+  exitAfterOutput,
   (e) => {
     console.error(`stillfield: ${e instanceof Error ? e.message : e}`);
-    process.exit(2);
+    exitAfterOutput(2);
   },
 );

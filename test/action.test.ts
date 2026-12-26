@@ -1,8 +1,9 @@
 // The GitHub Action entry point, run locally with the environment GitHub would give it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OUT, writeClip, writeSpatialClip } from './helpers.ts';
 
@@ -91,6 +92,18 @@ test('fail-on warn fails the job on a warning', async () => {
   mkdirSync(dir, { recursive: true });
   assert.equal(runAction(dir, { INPUT_PATHS: warn }).code, 0);
   assert.equal(runAction(dir, { INPUT_PATHS: warn, INPUT_FAIL_ON: 'warn' }).code, 1);
+});
+
+test('the summary marks a capped flash rate as a lower bound', () => {
+  const dir = join(OUT, 'action-fast');
+  mkdirSync(dir, { recursive: true });
+  const clip = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i',
+    'color=black:s=160x160:r=24,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128',
+    '-t', '2', '-c:v', 'libx264', join(dir, 'fast.mp4')], { encoding: 'utf8' });
+  assert.equal(clip.status, 0, clip.stderr);
+  const r = runAction(dir, { INPUT_PATHS: 'fast.mp4', INPUT_DISPLAY: 'native' });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.summary, /\| FAIL \| 8\+ \| 0 \|/);
 });
 
 test('fail-on warn catches flashes that change place as a warning', async () => {
@@ -204,6 +217,49 @@ test('a push of several commits screens all of them from a checkout with fetch-d
   assert.equal(r.code, 1);
 });
 
+test('a new branch screens media from every commit in a checkout with fetch-depth 2', async () => {
+  const dir = join(OUT, 'action-new-branch');
+  rmSync(dir, { recursive: true, force: true });
+  const origin = join(dir, 'origin');
+  mkdirSync(origin, { recursive: true });
+  const g = (cwd: string, ...a: string[]) => {
+    const r = spawnSync('git', a, { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  g(origin, 'init', '-q', '-b', 'main');
+  g(origin, 'config', 'user.email', 'test@example.invalid');
+  g(origin, 'config', 'user.name', 'test');
+  g(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const commit = async (file: string, clip: string | null, message = file) => {
+    if (clip) copyFileSync(await writeClip(clip, '.gif'), join(origin, file));
+    else writeFileSync(join(origin, file), file);
+    g(origin, 'add', '.');
+    g(origin, 'commit', '-qm', message);
+    return g(origin, 'rev-parse', 'HEAD');
+  };
+  const old = await commit('old.gif', 'fail-red-4hz', 'first\n\nparent main');
+  const ids = [await commit('first.gif', 'fail-red-4hz'), await commit('second.txt', null), await commit('third.txt', null)];
+  // The event in a workflow names the commits, but not their files.
+  const push = (name: string, commits: string[]) => {
+    const checkout = join(dir, name);
+    g(dir, 'clone', '-q', '--depth', '2', `file://${origin}`, checkout);
+    const event = join(dir, `${name}.json`);
+    writeFileSync(event, JSON.stringify({ before: '0'.repeat(40), after: ids[2], commits: commits.map((id) => ({ id })) }));
+    return runAction(checkout, { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  };
+  const branch = push('branch', ids);
+  assert.equal(branch.code, 1, branch.stdout + branch.stderr);
+  assert.match(branch.stdout, /FAIL first\.gif/);
+  assert.doesNotMatch(branch.stdout, /old\.gif/);
+  const whole = push('whole', [old, ...ids]);
+  assert.match(whole.stdout, /FAIL old\.gif/, whole.stdout + whole.stderr);
+  // A new tag lists no commits, so only its last commit is screened, and that one has no media.
+  const tag = push('tag', []);
+  assert.equal(tag.code, 0, tag.stdout + tag.stderr);
+  assert.doesNotMatch(tag.stdout, /first\.gif/);
+});
+
 test('unreadable files appear in the summary without counting as screened', () => {
   const dir = join(OUT, 'action-broken');
   mkdirSync(dir, { recursive: true });
@@ -212,4 +268,77 @@ test('unreadable files appear in the summary without counting as screened', () =
   assert.equal(r.code, 2, r.stdout + r.stderr);
   assert.match(r.summary, /Screened 0 files/);
   assert.match(r.summary, /broken\.gif.*NOT SCREENED/);
+});
+
+test('a slow log reader receives every Action annotation', async () => {
+  const dir = join(OUT, 'action-pipe');
+  mkdirSync(dir, { recursive: true });
+  const count = 3000;
+  for (let i = 0; i < count; i++) writeFileSync(join(dir, `broken-${i}.gif`), 'broken');
+  const child = spawn(process.execPath, [ACTION], {
+    cwd: dir,
+    env: { ...process.env, INPUT_PATHS: '*.gif', GITHUB_STEP_SUMMARY: join(dir, 'summary.md'), GITHUB_OUTPUT: '' },
+  });
+  const closed = once(child, 'close');
+  await once(child.stdout, 'readable');
+  // Keep the pipe full while the Action finishes the rest of the batch.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  let log = '';
+  for await (const chunk of child.stdout) log += chunk;
+  assert.equal((await closed)[0], 2);
+  assert.equal(readFileSync(join(dir, 'summary.md'), 'utf8').match(/NOT SCREENED/g)?.length, count);
+  assert.equal(log.match(/::error file=/g)?.length, count);
+});
+
+test('a changed clip missing from the checkout counts as not screened', () => {
+  const dir = join(OUT, 'action-missing-change');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'base');
+  writeFileSync(join(dir, 'added.mp4'), 'media');
+  git('add', 'added.mp4');
+  git('commit', '-qm', 'add media');
+  rmSync(join(dir, 'added.mp4'));
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', INPUT_PATHS: '' });
+  assert.equal(r.code, 2, r.summary);
+  assert.match(r.summary, /added\.mp4.*NOT SCREENED/);
+});
+
+test('a flashing GIF replacing a symlink is changed media', async () => {
+  const dir = join(OUT, 'action-type-change');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git('init', '-q');
+  const path = join(dir, 'banner.gif');
+  symlinkSync('old.gif', path);
+  git('add', '.');
+  git('commit', '-qm', 'link');
+  rmSync(path);
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), path);
+  git('add', '.');
+  git('commit', '-qm', 'replace link with clip');
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request', INPUT_PATHS: '' });
+  assert.equal(r.code, 1, r.summary);
+  assert.match(r.stdout, /FAIL banner\.gif/);
+});
+
+test('a SARIF destination cannot replace screened media', async () => {
+  const dir = join(OUT, 'action-report-collision');
+  mkdirSync(dir, { recursive: true });
+  const bytes = readFileSync(await writeClip('pass-full-2hz', '.gif'));
+  const file = join(dir, 'banner.gif');
+  writeFileSync(file, bytes);
+  const r = runAction(dir, { INPUT_PATHS: 'banner.gif', INPUT_SARIF: file });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /overwrite/);
+  assert.deepEqual(readFileSync(file), bytes);
 });

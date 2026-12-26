@@ -76,6 +76,8 @@ export interface Probe {
   videoTrackId?: number;
   /** Codec of the first audio stream ('' when there is none). */
   audioCodec: string;
+  /** Audio codecs in the order mapped by ffmpeg's 1:a selector. */
+  audioCodecs?: string[];
   /** Display rotation in degrees from the stream's display matrix (ffmpeg applies it when decoding). */
   rotation: number;
 }
@@ -114,8 +116,9 @@ export function probe(file: string): Probe {
   const quarter = Math.abs(Math.round(rotation / 90)) % 2 === 1;
   const pixelAspect = ratio(String(v.sample_aspect_ratio ?? '').replace(':', '/')) || 1;
   const shownWidth = Math.max(1, Math.round(v.width * pixelAspect));
-  const audio = (j.streams || []).find((s: { codec_type: string }) => s.codec_type === 'audio');
-  const hasAudio = !!audio;
+  const audioCodecs = (j.streams || []).filter((s: { codec_type: string }) => s.codec_type === 'audio')
+    .map((s: { codec_name?: string }) => s.codec_name ?? '');
+  const hasAudio = audioCodecs.length > 0;
   const frames = v.nb_frames ? Number(v.nb_frames) : null;
   const videoStartTime = Number(v.start_time) || 0;
   // ffmpeg's Matroska muxer writes the track's end on the container clock in DURATION.
@@ -163,7 +166,8 @@ export function probe(file: string): Probe {
     streamIndex: v.index ?? 0,
     videoStreams: pool.length,
     videoTrackId,
-    audioCodec: audio?.codec_name || '',
+    audioCodec: audioCodecs[0] ?? '',
+    audioCodecs,
   };
 }
 
@@ -182,6 +186,8 @@ export interface DecodeStatus {
   lastT: number;
   /** Whether a constant-rate encode would change frame placement or the final hold. */
   variableTiming?: boolean;
+  /** A frame at or beyond this limit was left out, even if the file stated no duration. */
+  cappedAt?: number;
   /**
    * End of the last frame read (its timestamp plus its own duration, from showinfo), or null when ffmpeg did not
    * give the duration (ffmpeg before 5.0, or a frame without one).
@@ -237,7 +243,6 @@ export async function* decodeVideo(
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
   args.push('-i', file);
-  if (opts.maxSeconds) args.push('-t', String(opts.maxSeconds));
   args.push(
     '-map', `0:${info.streamIndex}`,
     '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
@@ -303,6 +308,15 @@ export async function* decodeVideo(
       lastPts = t;
       if (firstPts === null) firstPts = t;
       const relative = t - firstPts;
+      // Read one frame past the limit so a recording with no stated length can still be
+      // distinguished from one that ended naturally. Measure from the first video frame.
+      if (opts.maxSeconds && relative >= opts.maxSeconds) {
+        status.cappedAt = opts.maxSeconds;
+        p.kill();
+        p.stdout.destroy();
+        status.exitCode = await exit;
+        return;
+      }
       // Container clocks can round a genuinely constant cadence by one tick (notably 1 ms in Matroska).
       const tolerance = Math.max(1e-6, Math.min(timeBase, 0.001));
       const own = durations[index];
@@ -343,20 +357,44 @@ export interface Encoder {
   close(): Promise<void>;
 }
 
+const GIF_PALETTE = 'split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a';
+
+/** GIF frames have individual delays in hundredths of a second. Keep one picture per input frame. */
+export function encodeTimedGif(out: string, width: number, height: number, delays: number[], loop: number): Encoder {
+  requireFfmpeg();
+  const encoder = startEncoder([
+    '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-f', 'matroska', '-i', 'pipe:0',
+    '-vf', GIF_PALETTE, ...passthroughArgs(), '-enc_time_base', '1/100',
+    '-loop', String(loop), '-final_delay', String(Math.round(delays[delays.length - 1] * 100)), out,
+  ], out);
+  let tick = 0;
+  let index = 0;
+  return {
+    async write(frame) {
+      if (!index) await encoder.write(timedRgbHeader(width, height));
+      const hold = Math.round(delays[index++] * TICKS_PER_SECOND);
+      await encoder.write(timedRgbFrameHeader(frame.length, tick, hold));
+      await encoder.write(frame);
+      tick += hold;
+    },
+    close: encoder.close,
+  };
+}
+
 /** Encodes rgb24 frames at a constant frame rate. `.gif` outputs use a generated palette. */
 export function encodeVideo(
   out: string,
   width: number,
   height: number,
   fps: number,
-  opts: { audioFrom?: string; audioCodec?: string; loop?: number } = {},
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; loop?: number } = {},
 ): Encoder {
   requireFfmpeg();
   const gif = out.toLowerCase().endsWith('.gif');
   const args = ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0'];
   if (gif) {
     // GIF muxer: -loop 0 loops forever, -1 plays once, n repeats n times
-    args.push('-vf', 'split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a', '-loop', String(opts.loop ?? 0), out);
+    args.push('-vf', GIF_PALETTE, '-loop', String(opts.loop ?? 0), out);
   } else {
     args.push(...videoOutputArgs(out, opts));
   }
@@ -365,14 +403,19 @@ export function encodeVideo(
 
 function videoOutputArgs(
   out: string,
-  opts: { audioFrom?: string; audioCodec?: string; audioOffset?: number; timed?: boolean },
+  opts: { audioFrom?: string; audioCodec?: string; audioCodecs?: string[]; audioOffset?: number; timed?: boolean },
 ): string[] {
   const args: string[] = [];
   // Copy audio when MP4 supports its codec, otherwise re-encode to AAC.
   if (opts.audioFrom) {
-    const copy = MP4_AUDIO.has(opts.audioCodec ?? '');
     if (opts.audioOffset) args.push('-itsoffset', String(opts.audioOffset));
-    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?', ...(copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k']));
+    args.push('-i', opts.audioFrom, '-map', '0:v', '-map', '1:a?');
+    const codecs = opts.audioCodecs ?? [opts.audioCodec ?? ''];
+    for (const [i, codec] of codecs.entries()) {
+      const stream = opts.audioCodecs ? `:a:${i}` : ':a';
+      if (MP4_AUDIO.has(codec)) args.push(`-c${stream}`, 'copy');
+      else args.push(`-c${stream}`, 'aac', `-b${stream}`, '192k');
+    }
   }
   const x264 = spawnSync(bin('ffmpeg'), ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout?.includes('libx264');
   if (x264) args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '16');
@@ -419,6 +462,7 @@ export function encodeTimedVideo(out: string, width: number, height: number, inp
   const encoder = startEncoder([...args, ...videoOutputArgs(out, {
     audioFrom: info.hasAudio ? input : undefined,
     audioCodec: info.audioCodec,
+    audioCodecs: info.audioCodecs,
     audioOffset: -(info.startTime ?? 0),
     timed: true,
   })], out);

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { extname } from 'node:path';
 import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
-import { screen, toSarif } from './node/screen.ts';
+import { sameFile, screen, toSarif } from './node/screen.ts';
 import { parseDisplay } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
@@ -12,8 +12,8 @@ const env = (k: string, d = '') => (process.env[k] ?? d).trim();
 
 /** Changed paths, NUL separated and unquoted (git quotes names with non ASCII bytes otherwise). */
 function gitDiff(args: string[]): string[] {
-  const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMR', ...args];
-  const r = spawnSync('git', full, { encoding: 'utf8' });
+  const full = ['-c', 'core.quotePath=false', 'diff', '-z', '--name-only', '--diff-filter=AMRT', ...args];
+  const r = spawnSync('git', full, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${full.join(' ')} failed: ${r.stderr.trim()}`);
   return r.stdout.split('\0').filter(Boolean);
 }
@@ -23,6 +23,23 @@ function fetchCommit(sha: string): void {
   if (spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`]).status === 0) return;
   const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', sha], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`The commit before this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
+}
+
+/** The first parent of a pushed commit, or the empty tree when it has none. */
+function parentOf(sha: string): string {
+  const raw = () => spawnSync('git', ['cat-file', 'commit', sha], { encoding: 'utf8' });
+  const has = (rev: string) => spawnSync('git', ['cat-file', '-e', `${rev}^{commit}`]).status === 0;
+  let commit = raw();
+  // Only the header counts: a message can hold a line that starts with "parent" too.
+  const firstParent = () => /^parent ([0-9a-f]+)$/m.exec(commit.stdout.split('\n\n', 1)[0])?.[1];
+  let parent = firstParent();
+  if (commit.status !== 0 || (parent && !has(parent))) {
+    const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=2', 'origin', sha], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`The first commit of this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
+    commit = raw();
+    parent = firstParent();
+  }
+  return parent ?? spawnSync('git', ['hash-object', '-t', 'tree', '--stdin'], { input: '', encoding: 'utf8' }).stdout.trim();
 }
 
 /** Media files changed by this pull request or push. */
@@ -36,10 +53,14 @@ export function changedFiles(exts: Set<string>): string[] {
   } else if (payload.before && !/^0+$/.test(payload.before)) {
     fetchCommit(payload.before);
     files = gitDiff([payload.before, payload.after ?? 'HEAD']);
+  } else if (payload.commits?.length) {
+    // A new branch has no commit before the push, so everything since the parent of its first new commit counts.
+    // A tag, or a branch without new commits, lists none: its last commit is screened below.
+    files = gitDiff([parentOf(payload.commits[0].id), 'HEAD']);
   } else {
     files = gitDiff(['HEAD^1', 'HEAD']);
   }
-  return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)) && existsSync(f));
+  return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
 }
 
 function explicitFiles(patterns: string[]): string[] {
@@ -61,6 +82,10 @@ function rank(v: Report['verdict']): number {
   return v === 'fail' ? 2 : v === 'warn' ? 1 : 0;
 }
 
+function rate(channel: Report['general']): string {
+  return `${channel.maxFlashesPerSecond}${channel.rateIsMinimum ? '+' : ''}`;
+}
+
 async function main(): Promise<number> {
   const exts = new Set(env('INPUT_EXTENSIONS', 'mp4 mov m4v webm mkv avi gif').split(/[\s,]+/).filter(Boolean).map((e) => e.replace(/^\./, '').toLowerCase()));
   const patterns = env('INPUT_PATHS').split('\n').map((s) => s.trim()).filter(Boolean);
@@ -71,6 +96,7 @@ async function main(): Promise<number> {
   if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
   const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts);
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
+  if (files.some((file) => sameFile(file, sarifPath))) throw new Error(`refusing to overwrite an input with ${sarifPath}`);
   const reports: Report[] = [];
   const rows: string[] = [];
   let errors = 0;
@@ -82,7 +108,7 @@ async function main(): Promise<number> {
       // a file that could not be read in full, with no failure in the part read, counts as an error, not a pass
       if (r.verdict !== 'fail' && r.reasons.some((x) => x.code === 'incomplete')) errors++;
       rows.push(
-        `| \`${escapeCell(f)}\` | ${r.verdict.toUpperCase()}${r.complete ? '' : ' (not fully screened)'} | ${r.general.maxFlashesPerSecond} | ${r.red.maxFlashesPerSecond} | ${Math.round(Math.max(r.general.maxAreaRatio, r.red.maxAreaRatio) * 100)}% | ${w ? `${fmtTime(w.start)} to ${fmtTime(w.end)}` : ''} |`,
+        `| \`${escapeCell(f)}\` | ${r.verdict.toUpperCase()}${r.complete ? '' : ' (not fully screened)'} | ${rate(r.general)} | ${rate(r.red)} | ${Math.round(Math.max(r.general.maxAreaRatio, r.red.maxAreaRatio) * 100)}% | ${w ? `${fmtTime(w.start)} to ${fmtTime(w.end)}` : ''} |`,
       );
       console.log(`${r.verdict.toUpperCase()} ${f}`);
       for (const x of r.reasons) {
@@ -119,9 +145,9 @@ async function main(): Promise<number> {
 }
 
 main().then(
-  (c) => process.exit(c),
+  (c) => { process.exitCode = c; },
   (e) => {
     console.log(`::error title=stillfield::${escapeData(e instanceof Error ? e.message : String(e))}`);
-    process.exit(2);
+    process.exitCode = 2;
   },
 );

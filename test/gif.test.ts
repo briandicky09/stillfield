@@ -312,6 +312,20 @@ test('a plain text extension changes nothing, also behind a graphic control bloc
   assert.notDeepEqual(withBlocks(...control).frames, decodeGif(plain).frames);
 });
 
+test('GIF report counts only displayed frames and their exact delays', () => {
+  const file = join(OUT, 'held-last.gif');
+  writeFileSync(file, makeGif(4, 4, [{ color: 0, delay: 10 }, { color: 1, delay: 390 }], 0));
+  for (const loops of [1, 2]) {
+    const r = runCli([file, '--json', '--timeline', ...(loops === 1 ? ['--no-loop'] : [])]);
+    assert.equal(r.code, 0, r.stderr);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.media.duration, 4 * loops);
+    assert.equal(report.media.frames, 2 * loops);
+    assert.equal(report.media.fps, 0.5);
+    assert.deepEqual(report.timeline.t, loops === 1 ? [0, 0.1] : [0, 0.1, 4, 4.1]);
+  }
+});
+
 test('transparent GIF flashing only on dark backgrounds fails with flash-on-dark-background', async () => {
   const file = join(OUT, 'transparent-white-flash.gif');
   writeFileSync(

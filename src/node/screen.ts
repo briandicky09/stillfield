@@ -6,7 +6,7 @@ import { decodeGif, loopGifFrames } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, Reason, Report } from '../core/types.ts';
-import { decodeVideo, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
+import { decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
 import { openSource } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
@@ -86,8 +86,9 @@ async function screenSingleWithTiming(
   if (a.frames === 0) throw new Error(`no frames could be read from ${input}`);
   for (const r of coverageReasons(src, a.frames, last)) a.addReason(r);
   for (const r of src.reasons ?? []) a.addReason(r);
+  const end = src.status?.lastEnd ?? src.endTime;
   if (bright?.generalFails && !a.generalFails) {
-    const w = bright.finish().worstWindows[0];
+    const w = bright.finish(end).worstWindows[0];
     a.addReason({
       code: 'hdr-flash',
       level: 'warn',
@@ -100,7 +101,7 @@ async function screenSingleWithTiming(
       peakArea: w.peakArea,
     });
   }
-  const r = a.finish();
+  const r = a.finish(end);
   r.media.source = input;
   r.media.kind = src.kind;
   r.media.notes = [...src.notes, ...r.media.notes];
@@ -120,11 +121,12 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
   const out: Reason[] = [];
   const st = src.status;
   const exp = src.expected;
-  if (exp?.capped && exp.duration !== null) {
+  const cap = st?.cappedAt ?? (exp?.capped ? exp.duration : null);
+  if (cap != null) {
     out.push({
       code: 'incomplete',
       level: 'warn',
-      message: `Only the first ${exp.duration} s were screened (a length limit was set); the rest of the file was not read.`,
+      message: `Only the first ${cap} s were screened (a length limit was set); the rest of the file was not read.`,
     });
   }
   if (st && st.errors.length) {
@@ -134,7 +136,7 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
       message: `ffmpeg reported damaged or missing data (${st.errors.length} message${st.errors.length === 1 ? '' : 's'}, first: ${st.errors[0]}); frames may be missing from the screen.`,
     });
   }
-  if (exp && !exp.capped) {
+  if (exp && cap == null) {
     // The end of what was read is the last frame's timestamp plus its own duration when ffmpeg gives it: a variable
     // frame rate file (a screen recording, a slideshow) can hold its last frame for seconds, far longer than the
     // average frame. Without that duration, one average frame is assumed.
@@ -272,6 +274,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     encodeVideo(out, w, h, Math.round(info.fps * 1000) / 1000, {
       audioFrom: info.hasAudio ? input : undefined,
       audioCodec: info.audioCodec,
+      audioCodecs: info.audioCodecs,
     });
   const status: DecodeStatus = { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
   let finalDuration: number;
@@ -282,7 +285,13 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     finalDuration = end !== null && end > status.lastT ? end - status.lastT : 1 / info.fps;
     await enc.close(finalDuration);
   }
-  if (status.exitCode !== 0) throw new Error(`ffmpeg stopped while reading ${input}: ${status.errors.join('; ')}`);
+  if (status.exitCode !== 0 || status.errors.length) {
+    throw new Error(`ffmpeg reported an error while reading ${input}: ${status.errors.join('; ')}`);
+  }
+  // A partial encode can be a perfectly readable file. Compare both decodes before publishing it.
+  if (status.frames !== before.media.frames) {
+    throw new Error(`Read ${status.frames} frames while filtering ${input}, expected ${before.media.frames} from the initial screen`);
+  }
   if (variableTiming) {
     const writtenDuration = probe(out).videoDuration;
     const expectedDuration = status.lastT + finalDuration;
@@ -308,14 +317,9 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
     displayHeight: before.settings.display.height,
     tau,
   });
-  // constant frame rate from the shortest delay (GIF delays are whole hundredths of a second)
-  const minDelay = Math.max(0.02, Math.min(...gif.delays));
-  const fps = Math.round(1 / minDelay);
-  // ffmpeg's GIF muxer: -1 plays once, 0 loops forever, n repeats n more times (as the NETSCAPE loop count)
-  const enc = encodeVideo(out, gif.width, gif.height, fps, { loop: once ? -1 : gif.loopCount! });
+  const enc = encodeTimedGif(out, gif.width, gif.height, gif.delays, gif.loopCount ?? -1);
   const loops = Math.round(seq.length / gif.frames.length);
   const rgb = new Uint8Array(gif.width * gif.height * 3);
-  let written = 0;
   for (let i = 0; i < seq.length; i++) {
     const s = seq[i];
     const res = filter.process(gif.frames[s.frame], s.t);
@@ -325,12 +329,7 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
         rgb[q + 1] = res[p + 1];
         rgb[q + 2] = res[p + 2];
       }
-      const loopStart = (loops - 1) * total;
-      const endT = (i + 1 < seq.length ? seq[i + 1].t : loops * total) - loopStart;
-      while (written < Math.round(endT * fps)) {
-        await enc.write(rgb);
-        written++;
-      }
+      await enc.write(rgb);
     }
   }
   await enc.close();

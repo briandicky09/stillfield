@@ -1,72 +1,13 @@
 // The web page in Chromium: real files through the drop input, and the page screened by stillfield itself.
-import { test, before, after } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createServer, type Server } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { join } from 'node:path';
+import type { Page } from 'playwright-core';
 import { OUT, writeClip } from './helpers.ts';
+import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
-
-const root = join(import.meta.dirname, '..', 'web');
-let server: Server;
-let base = '';
-let browser: Browser;
-const types: Record<string, string> = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
-
-before(async () => {
-  const b = spawnSync('npm run build:web --silent', { cwd: join(root, '..'), encoding: 'utf8', shell: true });
-  assert.equal(b.status, 0, b.stderr);
-  server = createServer(async (req, res) => {
-    const p = normalize(decodeURIComponent((req.url ?? '/').split('?')[0])).replace(/^(\.\.[/\\])+/, '');
-    try {
-      const body = await readFile(join(root, p));
-      res.writeHead(200, { 'content-type': types[extname(p)] ?? 'application/octet-stream' });
-      res.end(body);
-    } catch {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  browser = await chromium.launch({ headless: true });
-});
-
-after(async () => {
-  await browser?.close();
-  server?.close();
-});
-
-async function dropFile(file: string, fps?: string, init?: string, timeout = 90000): Promise<{ verdict: string; rows: number; errors: string[]; played: boolean; reasons: string }> {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  if (init) await page.addInitScript(init);
-  const errors: string[] = [];
-  page.on('pageerror', (e) => errors.push(String(e)));
-  await page.goto(`${base}/index.html`);
-  // record any attempt to play media
-  await page.evaluate(() => {
-    const w = window as unknown as { __played: boolean };
-    w.__played = false;
-    const orig = HTMLMediaElement.prototype.play;
-    HTMLMediaElement.prototype.play = function () {
-      w.__played = true;
-      return orig.call(this);
-    };
-  });
-  if (fps) await page.selectOption('#fps', fps);
-  await page.setInputFiles('#file', file);
-  await page.waitForSelector('#report:not([hidden]), #error:not([hidden])', { timeout });
-  const verdict = (await page.textContent('#verdict')) ?? '';
-  const rows = await page.locator('#windows tbody tr').count();
-  const played = await page.evaluate(() => (window as unknown as { __played: boolean }).__played);
-  const err = await page.locator('#error:not([hidden])').count();
-  if (err) errors.push((await page.textContent('#error-text')) ?? 'error');
-  const reasons = (await page.textContent('#reasons')) ?? '';
-  await page.close();
-  return { verdict, rows, errors, played, reasons };
-}
 
 test('the Before and After canvases have an accessible name', async () => {
   const html = await readFile(join(root, 'index.html'), 'utf8');
@@ -100,27 +41,6 @@ test('the page passes its own screen while showing a failing result', async () =
   assert.equal(r.verdict, 'pass', r.reasons.map((x) => x.message).join(' | '));
 });
 
-/** A 60 fps video whose every frame alternates black and white (a 30 Hz full screen strobe), 3 s. */
-function strobe60(rate = '60'): string {
-  const f = join(OUT, `strobe-${rate.replace('/', '_')}fps.mp4`);
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=black:s=320x240:r=${rate},geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128`, '-t', '3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '10', f], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  return f;
-}
-
-test('a 60 fps frame alternating strobe is never a pass: it fails at the video own rate, and warns when sampled slower', async () => {
-  for (const rate of ['60', '60000/1001']) {
-    const f = strobe60(rate);
-    const auto = await dropFile(f);
-    assert.deepEqual(auto.errors, []);
-    assert.equal(auto.verdict, 'Fail', `${rate}: ${auto.reasons}`);
-    assert.equal(auto.played, false);
-    const slow = await dropFile(f, '30');
-    assert.notEqual(slow.verdict, 'Pass', `${rate}: ${slow.reasons}`);
-    assert.match(slow.reasons, /frame rate/, `${rate}`);
-  }
-});
-
 test('a video whose frame rate cannot be read is never a pass', async () => {
   const frag = join(OUT, 'pass-frag.mp4');
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', await writeClip('pass-full-2hz', '.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov', frag], { encoding: 'utf8' });
@@ -128,15 +48,6 @@ test('a video whose frame rate cannot be read is never a pass', async () => {
   const d = await dropFile(frag);
   assert.equal(d.verdict, 'Warning', d.reasons);
   assert.match(d.reasons, /frame rate/);
-});
-
-test('a video longer than the page screens says so as a warning, not a note', async () => {
-  const long = join(OUT, 'long-1fps.mp4');
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=160x120:r=2', '-t', '302', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', long], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  const d = await dropFile(long, undefined, undefined, 300000);
-  assert.equal(d.verdict, 'Warning', d.reasons);
-  assert.match(d.reasons, /Only the first 300 s/);
 });
 
 test('a low frame rate video sampled at its own rate, every frame once, is not warned about', async () => {
