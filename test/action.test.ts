@@ -363,3 +363,15 @@ test('a SARIF destination cannot replace a frame in a PNG folder', () => {
   assert.match(r.stdout, /overwrite/);
   assert.deepEqual(readFileSync(frame), bytes);
 });
+
+test('a SARIF write error keeps the Action summary and verdict', () => {
+  const dir = join(OUT, 'action-write-error');
+  mkdirSync(dir, { recursive: true });
+  writeWhiteFlashGif(join(dir, 'flash.gif'));
+  const r = runAction(dir, { INPUT_PATHS: 'flash.gif', INPUT_DISPLAY: '200x200', INPUT_SARIF: '.' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error title=stillfield::/);
+  assert.match(r.summary, /flash\.gif.*FAIL/);
+  assert.match(r.output, /verdict=fail/);
+  assert.doesNotMatch(r.output, /sarif=/);
+});

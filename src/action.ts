@@ -129,7 +129,6 @@ async function main(): Promise<number> {
       console.log(`::error file=${escapeProperty(f)},title=stillfield could not screen::${escapeData(e instanceof Error ? e.message : String(e))}`);
     }
   }
-  writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2));
   const worst = reports.reduce<Report['verdict'] | 'none'>((acc, r) => (acc === 'none' || rank(r.verdict) > rank(acc) ? r.verdict : acc), 'none');
   const summary = [
     '## Stillfield',
@@ -146,7 +145,10 @@ async function main(): Promise<number> {
   ].join('\n');
   if (env('GITHUB_STEP_SUMMARY')) appendFileSync(env('GITHUB_STEP_SUMMARY'), summary);
   else console.log(summary);
-  if (env('GITHUB_OUTPUT')) appendFileSync(env('GITHUB_OUTPUT'), `verdict=${worst}\nsarif=${sarifPath}\n`);
+  const output = env('GITHUB_OUTPUT');
+  if (output) appendFileSync(output, `verdict=${worst}\n`);
+  writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2));
+  if (output) appendFileSync(output, `sarif=${sarifPath}\n`);
   if (errors) return 2;
   if (worst === 'fail' || (failOn === 'warn' && worst === 'warn')) return 1;
   return 0;
