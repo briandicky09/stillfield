@@ -40,3 +40,17 @@ test('--no-loop screens both the original and the written GIF once', () => {
   assert.match(after.media.notes.join(' '), /Looping GIF screened once/);
   assert.equal(decodeGif(new Uint8Array(readFileSync(out))).loopCount, 2);
 });
+
+test('--fix filters dark red flashes detected with --red-floor 0', () => {
+  const input = join(OUT, 'dark-red.gif');
+  const bytes = new Uint8Array(4096);
+  const gif = new omggif.GifWriter(bytes as unknown as number[], 16, 16, { loop: 0, palette: [0, 0x100000] });
+  for (const i of [0, 1]) gif.addFrame(0, 0, 16, 16, new Array(256).fill(i), { delay: 10 });
+  writeFileSync(input, bytes.slice(0, gif.end()));
+  const r = runCli([input, '--fix', '--area', 'frame', '--red-floor', '0', '--json']);
+  assert.equal(r.code, 1, r.stderr);
+  const { before, after } = JSON.parse(r.stdout);
+  assert.equal(before.red.maxFlashesPerSecond, 5);
+  assert.equal(after.red.maxFlashesPerSecond, 0);
+  assert.equal(after.wcag231, 'pass');
+});

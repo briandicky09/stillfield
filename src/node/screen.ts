@@ -266,6 +266,7 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
     format: 'rgb',
     displayWidth: before.settings.display.width,
     displayHeight: before.settings.display.height,
+    redBlackFloor: before.settings.thresholds.redBlackFloor,
     tau,
     fps: info.fps,
   });
@@ -317,6 +318,7 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
     format: 'rgba',
     displayWidth: before.settings.display.width,
     displayHeight: before.settings.display.height,
+    redBlackFloor: before.settings.thresholds.redBlackFloor,
     tau,
   });
   const enc = encodeTimedGif(out, gif.width, gif.height, gif.delays, gif.loopCount ?? -1);
