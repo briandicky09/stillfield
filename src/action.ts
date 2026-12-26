@@ -143,12 +143,26 @@ async function main(): Promise<number> {
     'A screen, not a certification and not medical advice.',
     '',
   ].join('\n');
-  if (env('GITHUB_STEP_SUMMARY')) appendFileSync(env('GITHUB_STEP_SUMMARY'), summary);
+  // A failed destination should not suppress any of the other results.
+  function publish(write: () => void): boolean {
+    try {
+      write();
+      return true;
+    } catch (e) {
+      errors++;
+      console.log(`::error title=stillfield::${escapeData(e instanceof Error ? e.message : String(e))}`);
+      return false;
+    }
+  }
+  const sarifWritten = publish(() => writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2)));
+  const stepSummary = env('GITHUB_STEP_SUMMARY');
+  if (stepSummary) publish(() => appendFileSync(stepSummary, summary));
   else console.log(summary);
   const output = env('GITHUB_OUTPUT');
-  if (output) appendFileSync(output, `verdict=${worst}\n`);
-  writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2));
-  if (output) appendFileSync(output, `sarif=${sarifPath}\n`);
+  if (output) {
+    const results = `verdict=${worst}\n` + (sarifWritten ? `sarif=${sarifPath}\n` : '');
+    publish(() => appendFileSync(output, results));
+  }
   if (errors) return 2;
   if (worst === 'fail' || (failOn === 'warn' && worst === 'warn')) return 1;
   return 0;
