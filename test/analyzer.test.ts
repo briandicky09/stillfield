@@ -499,3 +499,15 @@ test('the hold of the last frame counts toward sustained flashing', () => {
     assert.ok(a.finish().reasons.some((r) => r.code === 'extended-flashing'), `${fps} fps`);
   }
 });
+
+test('a luminance change of exactly 0.1 counts in both directions', () => {
+  function screen(low: number, high: number) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'luminance', areaRule: 'frame', fps: 10 });
+    for (let i = 0; i < 8; i++) a.push([i % 2 ? high : low]);
+    return a.finish().wcag231;
+  }
+  assert.equal(screen(0.4, 0.499999), 'pass');
+  assert.equal(screen(0.8, 0.9), 'pass');
+  assert.equal(screen(0.4, 0.5), 'fail');
+  assert.equal(screen(0.7, 0.6), 'fail');
+});

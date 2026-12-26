@@ -31,6 +31,8 @@ test('a variable frame rate video that holds its last frame for 4 s is read in f
   const rep = JSON.parse(r.stdout);
   assert.ok(!rep.reasons.some((x: { code: string }) => x.code === 'incomplete'), codes(rep) + ' ' + JSON.stringify(rep.reasons));
   assert.equal(rep.complete, true);
+  assert.equal(rep.media.duration, 5.967);
+  assert.equal(rep.media.fps, 10.056);
   assert.equal(r.code, 0, r.stderr);
   // and the same file cut in half is still caught
   const cut = join(OUT, 'vfr-held-cut.mp4');

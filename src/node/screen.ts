@@ -50,8 +50,9 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
   if (a.frames === 0) throw new Error(`no frames could be read from ${input}`);
   for (const r of coverageReasons(src, a.frames, last)) a.addReason(r);
   for (const r of src.reasons ?? []) a.addReason(r);
+  const end = src.status?.lastEnd ?? src.endTime;
   if (bright?.generalFails && !a.generalFails) {
-    const w = bright.finish().worstWindows[0];
+    const w = bright.finish(end).worstWindows[0];
     a.addReason({
       code: 'hdr-flash',
       level: 'warn',
@@ -64,7 +65,7 @@ async function screenWithTiming(input: string, opts: ScreenOptions): Promise<{ r
       peakArea: w.peakArea,
     });
   }
-  const r = a.finish();
+  const r = a.finish(end);
   r.media.source = input;
   r.media.kind = src.kind;
   r.media.notes = [...src.notes, ...r.media.notes];

@@ -42,7 +42,7 @@ export type ToWorker =
       reasons?: Reason[];
     }
   | { type: 'frame'; data: ArrayBuffer; t: number }
-  | { type: 'end' }
+  | { type: 'end'; endTime?: number }
   | { type: 'synthetic'; name: string; areaRule: string };
 
 export type FromWorker =

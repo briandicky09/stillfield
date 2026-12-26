@@ -123,6 +123,7 @@ function runJob(signal: AbortSignal, start: (w: Worker) => Promise<void>, name: 
   const t0 = performance.now();
   busy(name, 0, 'Starting');
   w.onmessage = (e: MessageEvent<FromWorker>) => {
+    if (signal.aborted) return;
     const m = e.data;
     if (m.type === 'progress') {
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -134,7 +135,9 @@ function runJob(signal: AbortSignal, start: (w: Worker) => Promise<void>, name: 
       fail(m.message);
     }
   };
-  w.onerror = (e) => fail(`The analysis stopped: ${e.message}`);
+  w.onerror = (e) => {
+    if (!signal.aborted) fail(`The analysis stopped: ${e.message}`);
+  };
   start(w).catch((err) => {
     if (!signal.aborted) fail(err instanceof Error ? err.message : String(err));
   });
@@ -146,6 +149,7 @@ function post(w: Worker, m: ToWorker, transfer: Transferable[] = []): void {
 
 async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
   const s = settings();
+  busy(name, 0, 'Reading video');
   const url = URL.createObjectURL(blob);
   const v = document.createElement('video');
   v.muted = true;
@@ -153,15 +157,35 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   v.playsInline = true;
   v.src = url;
   const release = () => {
+    signal.removeEventListener('abort', release);
     v.removeAttribute('src');
     v.load();
     URL.revokeObjectURL(url);
   };
+  signal.addEventListener('abort', release, { once: true });
+  // Removing the source can leave a pending load or seek without a completion event.
+  const waitFor = (event: 'loadeddata' | 'seeked', timeout?: number) => new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      v.removeEventListener(event, ready);
+      v.removeEventListener('error', error);
+    };
+    const ready = () => { cleanup(); resolve(); };
+    const abort = () => { cleanup(); reject(signal.reason); };
+    const error = () => {
+      cleanup();
+      reject(new Error('This browser cannot decode this video. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.'));
+    };
+    const timer = timeout ? setTimeout(ready, timeout) : undefined;
+    signal.addEventListener('abort', abort);
+    v.addEventListener(event, ready);
+    v.addEventListener('error', error);
+  });
   try {
-    await new Promise<void>((res, rej) => {
-      v.addEventListener('loadeddata', () => res(), { once: true });
-      v.addEventListener('error', () => rej(new Error('This browser cannot decode this video. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.')), { once: true });
-    });
+    await waitFor('loadeddata');
+    signal.throwIfAborted();
     const W = v.videoWidth;
     const H = v.videoHeight;
     if (!W || !H) throw new Error('The file has no video picture.');
@@ -169,12 +193,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     // browser read to the end and find it. Then back to the start.
     let duration = v.duration;
     if (!Number.isFinite(duration)) {
-      const seekTo = (t: number) =>
-        new Promise<void>((res) => {
-          const timer = setTimeout(res, 10000);
-          v.addEventListener('seeked', () => (clearTimeout(timer), res()), { once: true });
-          v.currentTime = t;
-        });
+      const seekTo = (t: number) => {
+        v.currentTime = t;
+        return waitFor('seeked', 10000);
+      };
       await seekTo(1e101);
       duration = v.duration;
       await seekTo(0);
@@ -230,17 +252,17 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     runJob(signal, async (w) => {
       try {
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
-        const n = Math.floor(total * fps + 1e-6);
+        // The final picture can be shorter than a sampling interval.
+        const n = Math.max(1, Math.ceil(total * fps - 1e-6));
         for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           const t = i / fps;
-          const end = Number.isFinite(v.duration) ? v.duration : total;
-          if (!lengthKnown && t >= end) break;
-          const target = Math.min(end - 1e-3, t + 0.5 / fps);
-          await new Promise<void>((res) => {
-            v.addEventListener('seeked', () => res(), { once: true });
-            v.currentTime = target;
-          });
+          const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
+          if (t >= end) break;
+          const target = t + Math.min(end - t, 1 / fps) / 2;
+          v.currentTime = target;
+          await waitFor('seeked');
+          if (signal.aborted) return;
           // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
           // as for GIFs, not from the frame before.
           ctx.fillStyle = '#fff';
@@ -249,13 +271,13 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
         }
-        post(w, { type: 'end' });
+        post(w, { type: 'end', endTime: lengthKnown ? total : undefined });
       } finally {
-        release();
+        if (!signal.aborted) release();
       }
     }, name, false, total);
   } catch (err) {
-    release();
+    if (!signal.aborted) release();
     throw err;
   }
 }
@@ -265,9 +287,13 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   const bytes = new Uint8Array(await blob.arrayBuffer());
   if (signal.aborted) return;
   const gif = decodeGif(bytes);
+  if (!gif.frames.length) throw new Error('The GIF has no pictures to screen.');
   const seq = loopGifFrames(gif);
+  // The worker knows the exact end time, so it does not need the helper's final hold marker.
+  if (gif.frames.length > 1) seq.pop();
   const display = displayFor(s.display, gif.width, gif.height, 'gif');
-  const total = seq[seq.length - 1]?.t ?? 0;
+  const total = gif.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / gif.frames.length);
+  const fps = seq.length / total;
   const notes: string[] = [];
   if (gif.loopCount !== null && gif.frames.length > 1) notes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (gif.delayClamped) notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
@@ -277,19 +303,20 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
     : [];
   if (gif.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
   runJob(signal, async (w) => {
-    post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps: 30, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
+    post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
     for (let i = 0; i < seq.length; i++) {
       if (signal.aborted) return;
       const copy = gif.frames[seq[i].frame].slice();
       post(w, { type: 'frame', data: copy.buffer, t: seq[i].t }, [copy.buffer]);
       if (i % 30 === 29) await new Promise((r) => setTimeout(r, 0));
     }
-    post(w, { type: 'end' });
+    post(w, { type: 'end', endTime: total });
   }, name, false, total);
 }
 
 async function screenBlob(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
   const head = new Uint8Array(await blob.slice(0, 6).arrayBuffer());
+  if (signal.aborted) return;
   const isGif = head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46;
   if (isGif) return screenGif(blob, name, signal);
   return screenVideo(blob, name, signal);

@@ -149,9 +149,9 @@ class Job {
     }
   }
 
-  finish(): { before: Report; after: Report } {
-    const before = this.before.finish();
-    const after = this.after.finish();
+  finish(endTime?: number): { before: Report; after: Report } {
+    const before = this.before.finish(endTime);
+    const after = this.after.finish(endTime);
     after.media.notes.push('Reduced flash filter applied to the analysed frames in this browser; the file written by `stillfield --fix` is screened again after encoding.');
     return { before, after };
   }
@@ -161,9 +161,9 @@ function post(m: FromWorker, transfer: Transferable[] = []): void {
   (self as unknown as Worker).postMessage(m, transfer);
 }
 
-function done(): void {
+function done(endTime?: number): void {
   if (!job) return;
-  const { before, after } = job.finish();
+  const { before, after } = job.finish(endTime);
   const transfer: Transferable[] = [];
   for (const s of job.stills) transfer.push(s.before.buffer, s.after.buffer);
   for (const s of job.snaps) transfer.push(s.blocks.buffer);
@@ -181,7 +181,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       job.push(new Uint8ClampedArray(m.data), m.t);
       if (job.before.frames % 15 === 0) post({ type: 'progress', frames: job.before.frames, t: m.t });
     } else if (m.type === 'end') {
-      done();
+      done(m.endTime);
     } else if (m.type === 'synthetic') {
       const spec = CLIPS.find((c) => c.name === m.name);
       if (!spec) throw new Error(`no synthetic clip ${m.name}`);
