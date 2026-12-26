@@ -1,7 +1,8 @@
 // The GitHub Action entry point, run locally with the environment GitHub would give it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OUT, writeClip, writeSpatialClip } from './helpers.ts';
@@ -255,6 +256,26 @@ test('unreadable files appear in the summary without counting as screened', () =
   assert.equal(r.code, 2, r.stdout + r.stderr);
   assert.match(r.summary, /Screened 0 files/);
   assert.match(r.summary, /broken\.gif.*NOT SCREENED/);
+});
+
+test('a slow log reader receives every Action annotation', async () => {
+  const dir = join(OUT, 'action-pipe');
+  mkdirSync(dir, { recursive: true });
+  const count = 3000;
+  for (let i = 0; i < count; i++) writeFileSync(join(dir, `broken-${i}.gif`), 'broken');
+  const child = spawn(process.execPath, [ACTION], {
+    cwd: dir,
+    env: { ...process.env, INPUT_PATHS: '*.gif', GITHUB_STEP_SUMMARY: join(dir, 'summary.md'), GITHUB_OUTPUT: '' },
+  });
+  const closed = once(child, 'close');
+  await once(child.stdout, 'readable');
+  // Keep the pipe full while the Action finishes the rest of the batch.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  let log = '';
+  for await (const chunk of child.stdout) log += chunk;
+  assert.equal((await closed)[0], 2);
+  assert.equal(readFileSync(join(dir, 'summary.md'), 'utf8').match(/NOT SCREENED/g)?.length, count);
+  assert.equal(log.match(/::error file=/g)?.length, count);
 });
 
 test('a changed clip missing from the checkout counts as not screened', () => {

@@ -141,9 +141,9 @@ async function main(): Promise<number> {
 }
 
 main().then(
-  (c) => process.exit(c),
+  (c) => { process.exitCode = c; },
   (e) => {
     console.log(`::error title=stillfield::${escapeData(e instanceof Error ? e.message : String(e))}`);
-    process.exit(2);
+    process.exitCode = 2;
   },
 );
