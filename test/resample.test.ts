@@ -122,3 +122,15 @@ test('a changed threshold applies to a repeated colour', () => {
   a.push(data);
   assert.equal(a.cellCounts().general[0], 1);
 });
+
+test('a changed black floor applies to a repeated red', () => {
+  const a = new FlashAnalyzer({ width: 2, height: 2, format: 'rgb', areaRule: 'frame', redBlackFloor: 1 });
+  const data = new Uint8Array(12);
+  a.push(data);
+  for (let p = 0; p < 12; p += 3) data[p] = 60;
+  a.push(data);
+  assert.equal(a.cellCounts().red[0], 0);
+  a.opts.redBlackFloor = 0;
+  a.push(data);
+  assert.equal(a.cellCounts().red[0], 1);
+});
