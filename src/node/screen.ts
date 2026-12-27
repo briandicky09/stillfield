@@ -2,7 +2,7 @@
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer } from '../core/analyzer.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
-import { decodeGif, loopGifFrames } from '../core/gif.ts';
+import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, Reason, Report } from '../core/types.ts';
@@ -61,7 +61,7 @@ async function screenSingleWithTiming(
   input: string,
   opts: ScreenOptions,
 ): Promise<{ report: Report; variableTiming: boolean; transparent: boolean }> {
-  const src = await openSource(input, opts);
+  const src = await openSource(input, { ...opts, reuseGifFrames: true });
   const a = new FlashAnalyzer({
     width: src.width,
     height: src.height,
@@ -207,8 +207,8 @@ export async function fix(
       ? { ...opts, background: [0, 0, 0] }
       : opts;
   if (isGif) {
-    const g = decodeGif(new Uint8Array(readFileSync(input)), { background: fixOpts.background });
-    if (g.frames.length < 2) throw new Error('the GIF has a single frame; there is no flashing to reduce, so nothing was written');
+    const g = new GifDecoder(readFileSync(input), { background: fixOpts.background });
+    if (g.frameCount < 2) throw new Error('the GIF has a single frame; there is no flashing to reduce, so nothing was written');
   }
   const tries: FixResult['tries'] = [];
   let tau = opts.tau ?? 1;
@@ -306,12 +306,13 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {
-  const gif = decodeGif(new Uint8Array(readFileSync(input)), { background: opts.background });
+  const playback = new GifPlayback(new GifDecoder(readFileSync(input), { background: opts.background }));
+  const gif = playback;
   // A looping GIF: run three loops so the filter is in its steady state, and write the last loop (its wrap then
   // matches its start). A GIF that plays once is filtered and written once, from its start, and still plays once.
   const total = gif.delays.reduce((a, b) => a + b, 0);
   const once = gif.loopCount === null;
-  const seq = loopGifFrames(once ? gif : { ...gif, loopCount: 0 }, once ? 0 : 3 * total, once ? 1 : 3).filter((_, i, arr) => i < arr.length - 1);
+  const playLoops = gifPlaybackLoops(gif.frameCount, total, once ? null : 0, once ? 0 : 3 * total, once ? 1 : 3);
   const filter = new ReducedFlashFilter({
     width: gif.width,
     height: gif.height,
@@ -322,18 +323,21 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
     tau,
   });
   const enc = encodeTimedGif(out, gif.width, gif.height, gif.delays, gif.loopCount ?? -1);
-  const loops = Math.round(seq.length / gif.frames.length);
   const rgb = new Uint8Array(gif.width * gif.height * 3);
-  for (let i = 0; i < seq.length; i++) {
-    const s = seq[i];
-    const res = filter.process(gif.frames[s.frame], s.t);
-    if (i >= (loops - 1) * gif.frames.length) {
-      for (let p = 0, q = 0; p < res.length; p += 4, q += 3) {
-        rgb[q] = res[p];
-        rgb[q + 1] = res[p + 1];
-        rgb[q + 2] = res[p + 2];
+  let t = 0;
+  for (let l = 0; l < playLoops; l++) {
+    let i = 0;
+    for (const frame of playback.frames(undefined, { reuse: true })) {
+      const res = filter.process(frame, t);
+      if (l === playLoops - 1) {
+        for (let p = 0, q = 0; p < res.length; p += 4, q += 3) {
+          rgb[q] = res[p];
+          rgb[q + 1] = res[p + 1];
+          rgb[q + 2] = res[p + 2];
+        }
+        await enc.write(rgb);
       }
-      await enc.write(rgb);
+      t += gif.delays[i++];
     }
   }
   await enc.close();
