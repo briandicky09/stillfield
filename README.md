@@ -137,7 +137,9 @@ const report = a.finish(); // verdict, wcag231, reasons, worstWindows, perSecond
 The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from the primary sources.
 
 1. Each frame is resampled to cells of 2 x 2 CSS px at the size it is shown, averaging in linear light (about 0.06
-   degree, under the 0.1 degree fine pattern exception).
+   degree, under the 0.1 degree fine pattern exception). When each cell covers exactly four pixels in a square,
+   Stillfield averages them directly. This speeds up screening, especially for screen recordings where much of the
+   picture stays still. It still reads every frame and checks every cell for changes.
 2. Each cell tracks relative luminance (WCAG formula) with a peak and valley tracker: a transition is a change of 0.1
    or more whose darker side is under 0.8. Each cell also tracks CIE 1976 u'v' chromaticity: a red transition is a
    move of more than 0.2 to or from a saturated red (R/(R+G+B) of 0.8 or more, linear). A flash is two transitions.

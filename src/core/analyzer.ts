@@ -193,6 +193,8 @@ export class FlashAnalyzer {
   readonly areaLimit: number;
   readonly windowCss: { width: number; height: number };
   private resampler: GridResampler;
+  private previousFloor = NaN;
+  private previousDarkLimit = NaN;
   private nCells: number;
   private bW: number;
   private bH: number;
@@ -389,6 +391,9 @@ export class FlashAnalyzer {
     const doRed = this.doRed;
     const floor = this.opts.redBlackFloor;
     const darkLimit = this.opts.darkLimit;
+    const unchanged = floor === this.previousFloor && darkLimit === this.previousDarkLimit ? this.resampler.unchanged : null;
+    this.previousFloor = floor;
+    this.previousDarkLimit = darkLimit;
     const lA = this.lAnchor;
     const lE = this.lExt;
     const lD = this.lDir;
@@ -409,6 +414,10 @@ export class FlashAnalyzer {
     for (let i = 0; i < n; i++) {
       const v = L[i];
       lumSum += v;
+      // A repeated colour cannot start a leg or extend a colour extreme. Only skip
+      // cells with no history to expire. The area search never reads level zero.
+      // A hold can empty the red history before its last side has been reset.
+      if (unchanged && unchanged[i] && !gen.count[i] && !red.count[i] && !this.rSide[i]) continue;
       const block = ((((i / gW) | 0) / BLOCK_CELLS) | 0) * bW + (((i % gW) / BLOCK_CELLS) | 0);
       // ---- general flash: zigzag with onset counting
       if (f === 0) {
