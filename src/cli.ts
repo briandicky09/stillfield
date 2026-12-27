@@ -34,6 +34,7 @@ Options
   --fix-out <file>       where --fix writes it (default <name>.reduced.mp4 or .gif next to the input; one input only)
   --fps <n>              frame rate for PNG folders and web pages (default 30)
   --duration <s>         seconds to record a web page (default 10)
+  --max-seconds <n>      screen at most this many seconds of a video; a partial screen is incomplete
   --settle <s>           seconds to let a web page settle first (default 1)
   --no-loop              screen a GIF once instead of looping it
   --background <hex>     colour behind transparent pixels (default ffffff; a GIF that passes is checked over 000000 too)
@@ -97,6 +98,7 @@ async function main(argv: string[]): Promise<number> {
       'fix-out': { type: 'string' },
       fps: { type: 'string' },
       duration: { type: 'string' },
+      'max-seconds': { type: 'string' },
       settle: { type: 'string' },
       'no-loop': { type: 'boolean' },
       background: { type: 'string' },
@@ -196,6 +198,7 @@ async function main(argv: string[]): Promise<number> {
     areaRule: area,
     fps: num('fps', values.fps, true),
     duration: num('duration', values.duration, true),
+    maxSeconds: num('max-seconds', values['max-seconds'], true),
     settle: num('settle', values.settle),
     loop: !values['no-loop'],
     background: values.background ? hex(values.background) : undefined,

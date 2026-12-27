@@ -71,6 +71,7 @@ FAIL  WCAG 2.2 SC 2.3.1 screen: fails
 | `--fix`, `--fix-out` | Write a reduced flash version of a video or GIF, then decode and screen the written file. `--fix-out` names that file. It needs `--fix`, takes one input and never the input itself (not by another spelling or link either). |
 | `--json`, `--timeline`, `--out`, `--sarif` | Machine readable output. |
 | `--fps`, `--duration`, `--settle` | Frame rate for PNG folders and pages; seconds to record a page and to let it settle. |
+| `--max-seconds <n>` | Screen only the first n seconds of a video if it is longer; a partial screen is incomplete and exits 2 if no failure is found. |
 | `--no-loop`, `--background`, `--red-floor` | GIF looping (on by default), colour behind transparent pixels in GIF, PNG and video, near black floor for the red test. |
 | `--strict`, `-q`, `--no-color` | Exit 1 on warnings too; one line per input unless you use `--fix`, which also reports on the written file; plain text. |
 
