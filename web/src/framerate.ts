@@ -7,6 +7,8 @@ export interface FrameRate {
   fps: number;
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
   maxFps: number;
+  /** True when holds vary beyond timestamp rounding, so uniform sampling can miss a short hold. */
+  variable?: boolean;
   container: 'mp4' | 'webm';
 }
 
@@ -48,7 +50,7 @@ function boxes(b: Uint8Array, from: number, to: number): Box[] {
 const child = (b: Uint8Array, box: Box, type: string) => boxes(b, box.start, box.end).find((x) => x.type === type);
 
 /** Typical and fastest frame duration, in ticks, of frames in the order they are shown (`second` ticks to a second). */
-function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number } {
+function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number; variable: boolean } {
   // Fastest rate held for at least 3 frames in a row: over every run of 3 consecutive frames, the longest of the
   // three durations, and the shortest such run. A short burst counts however rare it is; one glitch does not.
   // Cutting each entry to at most 3 frames keeps every distinct run of 3.
@@ -98,7 +100,10 @@ function pace(entries: { count: number; delta: number }[], second: number): { ty
     }
     if (lo < sorted.length) fastest = Math.min(fastest, sorted[lo].delta);
   }
-  return { typical, fastest };
+  // A one tick or one millisecond difference can be timestamp rounding, not a real change in pace.
+  const rounding = Math.max(1, second / 1000);
+  const variable = entries.some((e) => e.count > 0 && e.delta > 0 && Math.abs(e.delta - typical) > rounding);
+  return { typical, fastest, variable };
 }
 
 /** Decode order can differ from display order. Adjacent presentation times give the actual holds. */
@@ -197,9 +202,9 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     const ctts = child(moov, stbl!, 'ctts');
     const shown = ctts ? presentationDurations(moov, ctts, entries) : entries.filter((e) => e.delta);
     if (!shown?.length) return null;
-    const { typical, fastest } = pace(shown, timescale);
+    const { typical, fastest, variable } = pace(shown, timescale);
     const fps = timescale / typical;
-    return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
+    return { fps, maxFps: Math.max(fps, timescale / fastest), ...(variable ? { variable: true } : {}), container: 'mp4' };
   }
   return null;
 }
@@ -282,7 +287,7 @@ const READ_STEP = 8 << 20;
  * Fastest rate from the times of a WebM's own frames. DefaultDuration is only one number: in a file with a variable
  * frame rate it is the average, and short flashes between long frames are missed at that rate.
  */
-async function webmFastest(blob: Blob): Promise<number> {
+async function webmFastest(blob: Blob): Promise<{ maxFps: number; variable: boolean }> {
   let buf: Uint8Array = new Uint8Array(0);
   let at = 0; // where buf starts in the file
   let scale = 1e6; // nanoseconds in a tick
@@ -323,11 +328,11 @@ async function webmFastest(blob: Blob): Promise<number> {
   }
   times.sort((a, b) => a - b); // stored in decoding order
   const entries = times.slice(1).map((t, i) => ({ count: 1, delta: t - times[i] })).filter((e) => e.delta > 0);
-  if (!entries.length || !(scale > 0)) return 0;
+  if (!entries.length || !(scale > 0)) return { maxFps: 0, variable: false };
   const second = 1e9 / scale;
-  const { typical, fastest } = pace(entries, second);
+  const { typical, fastest, variable } = pace(entries, second);
   // Times are usually rounded to 1 ms, so a constant rate can look that much faster than it is.
-  return second / (Math.min(typical, fastest) + second / 1000);
+  return { maxFps: second / (Math.min(typical, fastest) + second / 1000), variable };
 }
 
 export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
@@ -335,7 +340,9 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
       const rate = webmRate(await bytes(blob, 0, 4 << 20));
-      return rate && { ...rate, maxFps: Math.max(rate.fps, await webmFastest(blob)) };
+      if (!rate) return null;
+      const fastest = await webmFastest(blob);
+      return { ...rate, maxFps: Math.max(rate.fps, fastest.maxFps), ...(fastest.variable ? { variable: true } : {}) };
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole

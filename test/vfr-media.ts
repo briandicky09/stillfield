@@ -1,0 +1,95 @@
+// Build a tiny H.264 MP4 whose sample table has the invented holds used by the VFR regression.
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function writeVariableRateClip(root: string): string {
+  const durations = [50, 80, 50, 20, 40, 150, 30, 90];
+  const totalMs = durations.reduce((a, b) => a + b, 0);
+  const width = 32;
+  const height = 32;
+  const raw = join(root, 'frames.rgb');
+  const original = join(root, 'original.mp4');
+  const file = join(root, 'variable.mp4');
+  const frames: Buffer[] = [];
+  for (let i = 0; i < durations.length; i++) {
+    const data = Buffer.alloc(width * height * 3);
+    if (i % 2) data.fill(255);
+    frames.push(data);
+  }
+  writeFileSync(raw, Buffer.concat(frames));
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', '20', '-i', raw,
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000', '-use_editlist', '0', original], { encoding: 'utf8' });
+  if (encoded.status !== 0) throw new Error(encoded.stderr);
+
+  const makeBox = (type: string, payload: Buffer): Buffer => {
+    const out = Buffer.alloc(8 + payload.length);
+    out.writeUInt32BE(out.length, 0);
+    out.write(type, 4, 'latin1');
+    payload.copy(out, 8);
+    return out;
+  };
+  const containers = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl']);
+  function editPayload(type: string, payload: Buffer, movieTimescale: number): Buffer {
+    if (type === 'stts') {
+      const out = Buffer.alloc(8 + durations.length * 8);
+      out.writeUInt32BE(durations.length, 4);
+      durations.forEach((duration, i) => {
+        out.writeUInt32BE(1, 8 + i * 8);
+        out.writeUInt32BE(duration, 12 + i * 8);
+      });
+      return makeBox(type, out);
+    }
+    if (type === 'mdhd' || type === 'mvhd') {
+      const out = Buffer.from(payload);
+      const timescale = out.readUInt32BE(12);
+      out.writeUInt32BE(Math.round(totalMs * timescale / 1000), 16);
+      return makeBox(type, out);
+    }
+    if (type === 'tkhd') {
+      const out = Buffer.from(payload);
+      out.writeUInt32BE(Math.round(totalMs * movieTimescale / 1000), 20);
+      return makeBox(type, out);
+    }
+    if (containers.has(type)) {
+      const parts: Buffer[] = [];
+      for (let p = 0; p < payload.length;) {
+        const size = payload.readUInt32BE(p);
+        const childType = payload.toString('latin1', p + 4, p + 8);
+        if (size < 8 || p + size > payload.length) throw new Error(`bad ${type} child ${childType}`);
+        const child = payload.subarray(p + 8, p + size);
+        parts.push(containers.has(childType) || ['stts', 'mdhd', 'mvhd', 'tkhd'].includes(childType)
+          ? editPayload(childType, child, movieTimescale)
+          : payload.subarray(p, p + size));
+        p += size;
+      }
+      return makeBox(type, Buffer.concat(parts));
+    }
+    return makeBox(type, payload);
+  }
+
+  const bytes = readFileSync(original);
+  let moovStart = -1;
+  let moovSize = 0;
+  let previousType = '';
+  for (let p = 0; p < bytes.length;) {
+    const size = bytes.readUInt32BE(p);
+    const type = bytes.toString('latin1', p + 4, p + 8);
+    if (size < 8 || p + size > bytes.length) throw new Error(`bad top-level box ${type}`);
+    if (type === 'moov') {
+      moovStart = p;
+      moovSize = size;
+      break;
+    }
+    previousType = type;
+    p += size;
+  }
+  if (moovStart < 0 || previousType !== 'mdat') throw new Error(`expected mdat before moov, got ${previousType}`);
+  const moovPayload = bytes.subarray(moovStart + 8, moovStart + moovSize);
+  const mvhdAt = moovPayload.indexOf('mvhd');
+  if (mvhdAt < 0) throw new Error('no mvhd');
+  const movieTimescale = moovPayload.readUInt32BE(mvhdAt + 16);
+  const newMoov = editPayload('moov', moovPayload, movieTimescale);
+  writeFileSync(file, Buffer.concat([bytes.subarray(0, moovStart), newMoov, bytes.subarray(moovStart + moovSize)]));
+  return file;
+}

@@ -220,6 +220,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     signal.throwIfAborted();
     const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
+    const sampled = !rate || rate.variable === true || fps < rate.maxFps * 0.999;
     const reasons: Reason[] = [];
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
     if (!rate) {
@@ -234,6 +235,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         code: 'sample-rate',
         level: 'warn',
         message: `The video has ${own} frames a second (its frame rate) but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
+      });
+    } else if (rate.variable) {
+      reasons.push({
+        code: 'sample-rate',
+        level: 'warn',
+        message: `The video's frame holds vary, so sampling at ${fpsText} fps by seeking can miss a short hold and the flashing within it. ${cli}`,
       });
     }
     if (!lengthKnown) {
@@ -263,7 +270,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     ];
     runJob(signal, async (w) => {
       try {
-        post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
+        post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled, reasons });
         // The final picture can be shorter than a sampling interval.
         const n = Math.max(1, Math.ceil(total * fps - 1e-6));
         for (let i = 0; i < n; i++) {

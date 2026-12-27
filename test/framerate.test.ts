@@ -82,6 +82,15 @@ test('short frames between long ones set the fastest rate, so a strobe is not ta
   assert.equal(rounded.maxFps, rounded.fps);
 });
 
+test('variable holds are marked even when the fastest sustained rate equals the average', () => {
+  const rate = mp4Rate(movie([50, 80, 50, 20, 40, 150, 30, 90]))!;
+  assert.equal(rate.fps, 20);
+  assert.equal(rate.maxFps, 20);
+  assert.equal(rate.variable, true);
+  const rounded = mp4Rate(movie(Array.from({ length: 48 }, (_, i) => (i % 3 ? 42 : 41))))!;
+  assert.equal(rounded.variable, undefined);
+});
+
 test('a WebM with short frames between long ones is not taken for its average rate', async () => {
   // DefaultDuration holds one number, the average. Two pictures a second, and in the fourth second 10 flashes of 20 ms.
   const times = Array.from({ length: 34 }, (_, i) => (i < 6 ? i * 500 : i < 26 ? 3000 + Math.floor((i - 6) / 2) * 100 + (i % 2) * 20 : (i - 18) * 500));
@@ -92,9 +101,11 @@ test('a WebM with short frames between long ones is not taken for its average ra
   const strobe = await detectFrameRate(file(times, 8 / 34));
   assert.ok(Math.abs(strobe!.fps - 4.25) < 0.01, String(strobe!.fps));
   assert.ok(strobe!.maxFps > 45 && strobe!.maxFps <= 50, String(strobe!.maxFps));
+  assert.equal(strobe!.variable, true);
   // a constant rate whose times are rounded to 1 ms, stored out of order, stays what it is
   const steady = await detectFrameRate(file(Array.from({ length: 60 }, (_, i) => Math.round(((i ^ 1) * 1000) / 45)), 1 / 45));
   assert.equal(steady!.maxFps, steady!.fps);
+  assert.equal(steady!.variable, undefined);
 });
 
 test('fragmented MP4 with samples in the movie box still has unknown frame rate', async () => {
