@@ -168,7 +168,7 @@ test('unusual display offsets do not hide the rate', () => {
   const steady = Array(60).fill(20);
   const read = (offsets: number[], durations = steady) => mp4Rate(movie(durations, offsets));
   // QuickTime files have negative offsets in version 0, which calls them unsigned.
-  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, container: 'mp4' });
+  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, shortest: 0.02, container: 'mp4' });
   // Frames without an offset are shown at their decode time.
   for (const some of [[], [0, 0, 0]]) assert.equal(read(some)?.maxFps, 50);
   // Two frames at one time show as one, and a frame without a duration shifts no other.
