@@ -570,3 +570,21 @@ test('time over either rule includes separate failures and counts shared holds o
     assert.equal(report.failSeconds, 0.8);
   }
 });
+
+test('exactly a quarter of an odd display never exceeds the frame limit', () => {
+  // One source value per cell. Exactly 17 of the 68 rows flash on a 95 by 135 CSS pixel display.
+  for (const extra of [0, 1]) {
+    const a = new FlashAnalyzer({
+      width: 48, height: 68, displayWidth: 95, displayHeight: 135,
+      areaRule: 'frame', format: 'luminance', sampled: false,
+    });
+    const data = new Float32Array(48 * 68);
+    for (let i = 0; i < 8; i++) a.push(data.fill(i % 2, 0, data.length / 4 + extra), i / 10);
+    const r = a.finish(2);
+    assert.equal(r.verdict, extra ? 'fail' : 'warn');
+    assert.equal(r.wcag231, extra ? 'fail' : 'pass');
+    assert.equal(r.general.failSeconds, extra ? 0.4 : 0);
+    assert.deepEqual(r.reasons.filter((x) => x.level !== 'info').map((x) => x.code),
+      [extra ? 'general-flash' : 'general-near-area']);
+  }
+});

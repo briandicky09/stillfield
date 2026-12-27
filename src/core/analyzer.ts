@@ -562,6 +562,12 @@ export class FlashAnalyzer {
     return sat[(y + winBH) * W1 + x + winBW] - sat[y * W1 + x + winBW] - sat[(y + winBH) * W1 + x] + sat[y * W1 + x];
   }
 
+  // Divide once after counting cells. Rounding each cell's width and height first
+  // can put exactly a quarter of an odd-sized display just above the frame limit.
+  private areaForCells(count: number): number {
+    return (count * this.opts.displayWidth * this.opts.displayHeight) / this.nCells;
+  }
+
   /** Largest window area of cells with count >= level; fills `best` with its block position. */
   private windowMax(best: { x: number; y: number }, counts: Uint8Array, level: number, total: number): number {
     this.sumBlocks(this.cum);
@@ -582,7 +588,7 @@ export class FlashAnalyzer {
     const width = Math.min(this.gridW, this.winBW * BLOCK_CELLS);
     const height = Math.min(this.gridH, this.winBH * BLOCK_CELLS);
     // Shifting by one cell adds at most one row and one column.
-    const couldCross = max * this.cellArea <= this.areaLimit && (max + width + height) * this.cellArea > this.areaLimit;
+    const couldCross = this.areaForCells(max) <= this.areaLimit && this.areaForCells(max + width + height) > this.areaLimit;
     if (max < total && max < width * height && (level === FAIL_TRANSITIONS || couldCross)) {
       const columns = new Int32Array(this.gridW);
       for (let y = 0; y < this.gridH; y++) {
@@ -601,7 +607,7 @@ export class FlashAnalyzer {
         }
       }
     }
-    return max * this.cellArea;
+    return this.areaForCells(max);
   }
 
   /**
@@ -614,7 +620,7 @@ export class FlashAnalyzer {
     const out = { rate: 0, area: 0, x: 0, y: 0 };
     const limit = this.areaLimit;
     const f = this.frame - 1;
-    const crossing = ch.changed * this.cellArea > limit;
+    const crossing = this.areaForCells(ch.changed) > limit;
     if (crossing) {
       this.sumBlocks(ch.net);
       win.until = time + 1;
@@ -626,7 +632,7 @@ export class FlashAnalyzer {
     for (let y = 0, w = 0; y + this.winBH <= this.bH; y++) {
       for (let x = 0; x + this.winBW <= this.bW; x++, w++) {
         if (crossing) {
-          const net = this.windowSum(x, y) * this.cellArea;
+          const net = this.areaForCells(this.windowSum(x, y));
           const side = net > limit ? 1 : net < -limit ? -1 : 0;
           if (side !== 0 && side !== win.side[w]) {
             win.history.push(w, f);
@@ -664,7 +670,7 @@ export class FlashAnalyzer {
       // Area is needed at level 7 (the WCAG area), and at any level while the field rate is still unknown and the
       // cells at this level could in total exceed the limit.
       const needArea7 = k === FAIL_TRANSITIONS;
-      const canExceed = total * this.cellArea > limit;
+      const canExceed = this.areaForCells(total) > limit;
       if ((rate === 0 && canExceed) || needArea7) {
         const area = total > 0 ? this.windowMax(pos, ch.count, k, total) : 0;
         const rect = this.blockRect(pos.x, pos.y);
@@ -726,7 +732,7 @@ export class FlashAnalyzer {
       this.cum[y * this.bW + x]++;
       total++;
     }
-    return total * this.cellArea > this.areaLimit &&
+    return this.areaForCells(total) > this.areaLimit &&
       this.windowMax({ x: 0, y: 0 }, ch.count, level, total) > this.areaLimit;
   }
 
