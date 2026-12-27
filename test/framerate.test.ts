@@ -59,7 +59,7 @@ test('a short burst of fast frames in a variable frame rate MP4 sets the fastest
 });
 
 /** The movie box of an MP4 with one video track, from its frame durations in milliseconds and any display offsets. */
-function movie(durations: number[], offsets?: number[]): Uint8Array {
+function movie(durations: number[], offsets?: number[], timescale = 1000): Uint8Array {
   const u32 = (...v: number[]) => {
     const b = Buffer.alloc(v.length * 4);
     v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
@@ -68,7 +68,7 @@ function movie(durations: number[], offsets?: number[]): Uint8Array {
   const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
   const stts = box('stts', u32(0, durations.length, ...durations.flatMap((d) => [1, d])));
   const ctts = offsets ? [box('ctts', u32(0, offsets.length, ...offsets.flatMap((d) => [1, d])))] : [];
-  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...ctts))));
+  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, timescale, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...ctts))));
 }
 
 test('short frames between long ones set the fastest rate, so a strobe is not taken for a slow video', () => {
@@ -89,6 +89,19 @@ test('the shortest hold is exposed even when the fastest sustained rate equals t
   assert.equal(rate.shortest, 0.02);
   const rounded = mp4Rate(movie(Array.from({ length: 48 }, (_, i) => (i % 3 ? 42 : 41))))!;
   assert.equal(rounded.shortest, 0.041);
+});
+
+test('timestamp rounding allowance keeps steady holds from counting as short', () => {
+  const steady = mp4Rate(movie(Array.from({ length: 31 }, (_, i) => (i % 2 ? 34 : 33))))!;
+  assert.equal(steady.rounding, 0.001);
+  assert.ok(steady.shortest + steady.rounding >= 1 / 30);
+  const short = mp4Rate(movie([33, 33, 20, 33, 33]))!;
+  assert.equal(short.rounding, 0.001);
+  assert.ok(short.shortest + short.rounding < 1 / 30);
+  const coarse = mp4Rate(movie([20, 20, 20], undefined, 600))!;
+  assert.equal(coarse.rounding, 1 / 600);
+  const fine = mp4Rate(movie([20, 20, 20], undefined, 2000))!;
+  assert.equal(fine.rounding, 0.001);
 });
 
 test('a long freeze does not shorten the hold used for sampling', () => {
@@ -168,7 +181,7 @@ test('unusual display offsets do not hide the rate', () => {
   const steady = Array(60).fill(20);
   const read = (offsets: number[], durations = steady) => mp4Rate(movie(durations, offsets));
   // QuickTime files have negative offsets in version 0, which calls them unsigned.
-  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, shortest: 0.02, container: 'mp4' });
+  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, shortest: 0.02, rounding: 0.001, container: 'mp4' });
   // Frames without an offset are shown at their decode time.
   for (const some of [[], [0, 0, 0]]) assert.equal(read(some)?.maxFps, 50);
   // Two frames at one time show as one, and a frame without a duration shifts no other.

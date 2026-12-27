@@ -103,3 +103,26 @@ export function writeLongFreezeClip(root: string): string {
   if (encoded.status !== 0) throw new Error(encoded.stderr);
   return file;
 }
+
+const webmEncoder = ['-c:v', 'libvpx-vp9', '-b:v', '200k', '-deadline', 'realtime', '-auto-alt-ref', '0', '-pix_fmt', 'yuv420p'];
+
+function encode(args: string[]): void {
+  const encoded = spawnSync('ffmpeg', args, { encoding: 'utf8' });
+  if (encoded.status !== 0) throw new Error(encoded.stderr);
+}
+
+/** A real, steady gray clip. MP4 uses a coarse 1 kHz track clock; WebM uses its normal millisecond clock. */
+export function writeSteadyClip(root: string, rate: string, ext: 'webm' | 'mp4'): string {
+  const file = join(root, `steady-${rate.replace(/[^a-z0-9]+/gi, '_')}.${ext}`);
+  const output = ext === 'webm' ? webmEncoder : ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000', '-use_editlist', '0'];
+  encode(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=gray:s=32x32:r=${rate}`, '-frames:v', '31', '-fps_mode', 'passthrough', ...output, file]);
+  return file;
+}
+
+/** A real 30 fps WebM with one 20 ms hold between its fourth and fifth pictures. */
+export function writeShortHoldWebm(root: string): string {
+  const file = join(root, 'short-hold.webm');
+  encode(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=32x32:r=30',
+    '-vf', 'settb=expr=1/1000,setpts=if(eq(N\\,4)\\,120\\,PTS)', '-frames:v', '8', '-fps_mode', 'passthrough', ...webmEncoder, file]);
+  return file;
+}

@@ -220,8 +220,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     signal.throwIfAborted();
     const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
-    // Ignore a 0.1% difference for timestamp rounding, as for the fast-rate comparison below.
-    const shortHold = rate ? rate.shortest < (1 / fps) * 0.999 : false;
+    // A hold counts as short only when it is shorter by more than the container's timestamp rounding can explain.
+    const shortHold = rate ? rate.shortest + rate.rounding < 1 / fps : false;
     const sampled = !rate || shortHold || fps < rate.maxFps * 0.999;
     const reasons: Reason[] = [];
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
