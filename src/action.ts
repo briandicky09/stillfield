@@ -53,6 +53,36 @@ function eventPayload(): any {
   return existsSync(env('GITHUB_EVENT_PATH')) ? JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')) : {};
 }
 
+function mergeCheckoutHasHead(head: string): boolean {
+  const r = spawnSync('git', ['rev-parse', 'HEAD^2'], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout.trim() === head;
+}
+
+/** The point where the pull request forked, not the base branch's latest commit. */
+function mergeBase(base: string, head: string, baseRepository?: string, headRepository?: string): string {
+  fetchCommit(base, baseRepository);
+  fetchCommit(head, headRepository);
+  const find = () => spawnSync('git', ['merge-base', base, head], { encoding: 'utf8' });
+  let found = find();
+  if (found.status === 0) return found.stdout.trim();
+  let detail = found.stderr.trim();
+  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).stdout.trim() === 'true';
+  if (shallow) {
+    for (const [sha, repository] of [[base, baseRepository], [head, headRepository]] as const) {
+      const remotes = [...new Set(['origin', repository].filter((x): x is string => Boolean(x)))];
+      for (const remote of remotes) {
+        const fetched = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--unshallow', remote, sha], { encoding: 'utf8' });
+        if (fetched.status === 0) {
+          found = find();
+          if (found.status === 0) return found.stdout.trim();
+        }
+        detail = fetched.stderr.trim() || detail;
+      }
+    }
+  }
+  throw new Error(`The merge base of ${base} and ${head} is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${detail}`);
+}
+
 /** Media files changed by this pull request or push. */
 export function changedFiles(exts: Set<string>, payload = eventPayload()): string[] {
   let files: string[] = [];
@@ -61,10 +91,13 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
     const base = payload.pull_request?.base?.sha;
     const head = payload.pull_request?.head?.sha;
     if (base && head) {
-      // The event names the exact commits, unlike a head or base checkout's unrelated HEAD^1.
-      fetchCommit(base, payload.pull_request.base?.repo?.clone_url);
-      fetchCommit(head, payload.pull_request.head?.repo?.clone_url);
-      files = gitDiff([base, head]);
+      if (mergeCheckoutHasHead(head)) {
+        // The merge result already contains the base's newer changes. Its first-parent diff is exactly the PR's.
+        files = gitDiff(['HEAD^1', 'HEAD']);
+      } else {
+        const ancestor = mergeBase(base, head, payload.pull_request.base?.repo?.clone_url, payload.pull_request.head?.repo?.clone_url);
+        files = gitDiff([ancestor, head]);
+      }
     } else {
       // Without event SHAs, assume actions/checkout's merge commit and its first parent.
       files = gitDiff(['HEAD^1', 'HEAD']);
