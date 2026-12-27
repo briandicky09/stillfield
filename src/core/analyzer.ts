@@ -353,6 +353,8 @@ export class FlashAnalyzer {
     if (this.finished) throw new Error('analyzer already finished');
     let time = t ?? this.frame / this.opts.fps;
     if (!Number.isFinite(time)) throw new Error('frame time must be a finite number');
+    // A short frame can throw. Only advance the clock and frame count after accepting its data.
+    this.resampler.run(data);
     if (time <= this.lastT) {
       if (!this.notes.includes('Some frames had non increasing timestamps; they were nudged forward.')) {
         this.notes.push('Some frames had non increasing timestamps; they were nudged forward.');
@@ -369,7 +371,6 @@ export class FlashAnalyzer {
     }
     this.times[f] = time;
 
-    this.resampler.run(data);
     const { L, R, G, B } = this.resampler;
     const n = this.nCells;
     const cutoff = time - 1 + EPS;

@@ -78,8 +78,8 @@ export class ReducedFlashFilter {
     const time = t ?? (this.lastT === null ? 0 : this.lastT + 1 / this.fps);
     const dt = this.lastT === null ? 1 / this.fps : Math.max(1e-4, time - this.lastT);
     const first = this.lastT === null;
-    this.lastT = time;
     this.analyzer.push(data, time);
+    this.lastT = time;
     const { general, red, gridW, gridH } = this.analyzer.cellCounts();
     // which cells are flashing
     const trig = this.trigger;
