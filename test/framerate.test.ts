@@ -94,14 +94,33 @@ test('the shortest hold is exposed even when the fastest sustained rate equals t
 test('timestamp rounding allowance keeps steady holds from counting as short', () => {
   const steady = mp4Rate(movie(Array.from({ length: 31 }, (_, i) => (i % 2 ? 34 : 33))))!;
   assert.equal(steady.rounding, 0.001);
+  assert.equal(steady.longest, 0.034);
+  assert.equal(steady.tick, 0.001);
+  assert.ok(steady.averageFps > 29 && steady.averageFps < 31, String(steady.averageFps));
   assert.ok(steady.shortest + steady.rounding >= 1 / 30);
   const short = mp4Rate(movie([33, 33, 20, 33, 33]))!;
   assert.equal(short.rounding, 0.001);
   assert.ok(short.shortest + short.rounding < 1 / 30);
   const coarse = mp4Rate(movie([20, 20, 20], undefined, 600))!;
   assert.equal(coarse.rounding, 1 / 600);
+  assert.equal(coarse.tick, 1 / 600);
+  assert.equal(coarse.longest, 20 / 600);
+  assert.equal(coarse.averageFps, 30);
   const fine = mp4Rate(movie([20, 20, 20], undefined, 2000))!;
   assert.equal(fine.rounding, 0.001);
+  assert.equal(fine.tick, 1 / 2000);
+});
+
+test('uniform one-tick holds expose their raw tick and average rate', () => {
+  const fast = mp4Rate(movie([1, 1, 1], undefined, 120))!;
+  assert.equal(fast.shortest, 1 / 120);
+  assert.equal(fast.longest, 1 / 120);
+  assert.equal(fast.tick, 1 / 120);
+  assert.equal(fast.averageFps, 120);
+  const variable = mp4Rate(movie([1, 2, 2], undefined, 120))!;
+  assert.equal(variable.shortest, 1 / 120);
+  assert.equal(variable.longest, 2 / 120);
+  assert.equal(variable.averageFps, 72);
 });
 
 test('a long freeze does not shorten the hold used for sampling', () => {
@@ -181,7 +200,16 @@ test('unusual display offsets do not hide the rate', () => {
   const steady = Array(60).fill(20);
   const read = (offsets: number[], durations = steady) => mp4Rate(movie(durations, offsets));
   // QuickTime files have negative offsets in version 0, which calls them unsigned.
-  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, shortest: 0.02, rounding: 0.001, container: 'mp4' });
+  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), {
+    fps: 50,
+    maxFps: 50,
+    shortest: 0.02,
+    longest: 0.02,
+    rounding: 0.001,
+    tick: 0.001,
+    averageFps: 50,
+    container: 'mp4',
+  });
   // Frames without an offset are shown at their decode time.
   for (const some of [[], [0, 0, 0]]) assert.equal(read(some)?.maxFps, 50);
   // Two frames at one time show as one, and a frame without a duration shifts no other.

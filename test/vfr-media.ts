@@ -111,19 +111,38 @@ function encode(args: string[]): void {
   if (encoded.status !== 0) throw new Error(encoded.stderr);
 }
 
-/** A real, steady gray clip. MP4 uses a coarse 1 kHz track clock; WebM uses its normal millisecond clock. */
-export function writeSteadyClip(root: string, rate: string, ext: 'webm' | 'mp4'): string {
-  const file = join(root, `steady-${rate.replace(/[^a-z0-9]+/gi, '_')}.${ext}`);
-  const output = ext === 'webm' ? webmEncoder : ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000', '-use_editlist', '0'];
+/** A real, steady gray clip. MP4 uses a coarse 1 kHz track clock by default; WebM uses its normal millisecond clock. */
+export function writeSteadyClip(root: string, rate: string, ext: 'webm' | 'mp4', timescale = 1000): string {
+  const suffix = ext === 'mp4' && timescale !== 1000 ? `-${timescale}` : '';
+  const file = join(root, `steady-${rate.replace(/[^a-z0-9]+/gi, '_')}${suffix}.${ext}`);
+  const output = ext === 'webm' ? webmEncoder : ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', String(timescale), '-use_editlist', '0'];
   encode(['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=gray:s=32x32:r=${rate}`, '-frames:v', '31', '-fps_mode', 'passthrough', ...output, file]);
   return file;
 }
 
-/** A real 30 fps WebM with one 20 ms hold between its fourth and fifth pictures. */
-export function writeShortHoldWebm(root: string): string {
-  const base = writeSteadyClip(root, '30', 'webm');
-  const file = join(root, 'short-hold.webm');
+/** A real 30 fps clip with one 20 ms hold between its fourth and fifth pictures. */
+export function writeShortHoldClip(root: string, ext: 'webm' | 'mp4'): string {
+  const base = writeSteadyClip(root, '30', ext);
+  const file = join(root, `short-hold.${ext}`);
   // Change packet timestamps after encoding, so the encoder cannot quantize the invented hold back to 30 fps.
-  encode(['-v', 'error', '-y', '-i', base, '-c', 'copy', '-bsf:v', "setts=ts='if(eq(N\\,4)\\,120\\,TS)'", file]);
+  const output = ext === 'mp4' ? ['-fps_mode', 'passthrough', '-video_track_timescale', '1000', '-use_editlist', '0'] : [];
+  encode(['-v', 'error', '-y', '-i', base, '-c', 'copy', '-bsf:v', "setts=ts='if(eq(N\\,4)\\,120\\,TS)'", ...output, file]);
+  return file;
+}
+
+/** A real alternating 120 fps clip. Automated tests read its verdict only, never display it to a person. */
+export function writeFastFlashClip(root: string, ext: 'webm' | 'mp4'): string {
+  const width = 32;
+  const height = 32;
+  const frames = 120;
+  const raw = join(root, `fast-flash-${ext}.rgb`);
+  const file = join(root, `fast-flash.${ext}`);
+  const bytes = Buffer.alloc(width * height * 3 * frames);
+  const frameBytes = width * height * 3;
+  for (let i = 0; i < frames; i += 2) bytes.fill(255, i * frameBytes, (i + 1) * frameBytes);
+  writeFileSync(raw, bytes);
+  const output = ext === 'webm' ? webmEncoder : ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '120', '-use_editlist', '0'];
+  encode(['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', '120', '-i', raw,
+    '-frames:v', String(frames), '-fps_mode', 'passthrough', ...output, file]);
   return file;
 }

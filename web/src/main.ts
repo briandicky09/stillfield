@@ -220,10 +220,15 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     signal.throwIfAborted();
     const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
-    // Compare holds, not just rates, so timestamp rounding gets the same allowance in both checks.
+    // Suppress a fast-rate warning only for uniform holds within one raw tick whose average rate fits the sampling rate.
+    // The epsilon only absorbs floating-point error at the one-tick boundary.
+    const roundingOnly = rate ? rate.longest - rate.shortest <= rate.tick + 1e-12 && rate.averageFps <= fps * 1.001 : false;
+    // A hold counts as short only when it is shorter by more than the container's timestamp rounding can explain.
     const shortHold = rate ? rate.shortest + rate.rounding < 1 / fps : false;
-    const fastRate = rate ? 1 / rate.maxFps + rate.rounding < 1 / fps : false;
-    const sampled = !rate || shortHold || fastRate;
+    // Keep 0.4.5's own fast-rate comparisons, with the narrow rounding exception above.
+    const fastRate = rate ? rate.maxFps > fps * 1.001 && !roundingOnly : false;
+    const fastSample = rate ? fps < rate.maxFps * 0.999 && !roundingOnly : false;
+    const sampled = !rate || shortHold || fastSample;
     const reasons: Reason[] = [];
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
     if (!rate) {
@@ -233,7 +238,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         message: `The video's frame rate could not be read from the file, so it was sampled at ${fps} fps by seeking; a video with more frames a second can hide flashing between the samples. ${cli}`,
       });
     } else if (fastRate) {
-      const own = 1 / rate.maxFps + rate.rounding < 1 / rate.fps ? `up to ${rate.maxFps.toFixed(2)}` : rate.fps.toFixed(2);
+      const own = rate.maxFps > rate.fps * 1.001 ? `up to ${rate.maxFps.toFixed(2)}` : rate.fps.toFixed(2);
       reasons.push({
         code: 'sample-rate',
         level: 'warn',
@@ -243,7 +248,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       reasons.push({
         code: 'sample-rate',
         level: 'warn',
-        message: `The video's frame holds vary, so sampling at ${fpsText} fps by seeking can miss a short hold and the flashing within it. ${cli}`,
+        message: `The video's frame holds vary, so sampling at ${fpsText} fps by seeking can skip short frames and the flashes they make. ${cli}`,
       });
     }
     if (!lengthKnown) {
