@@ -39,14 +39,22 @@ export interface GifDecodeState {
 const MAX_GROWN_PIXELS = 1 << 27;
 
 /**
+ * Decoded RGBA bytes of every picture in a GIF below which screening keeps the pictures instead of replaying the
+ * compressed data. This is a fixed memory budget for the pictures themselves, not for the compressed input or analyzer.
+ */
+export const GIF_FRAME_CACHE_BYTES = 64 * 1024 * 1024;
+
+/**
  * Reads a GIF's structure once and decodes its pictures one at a time. `frames()` can be started again for another
- * loop; each pass starts from an empty picture, just as the first decoded pass did.
- * Only the compressed bytes, the canvas, at most one saved disposal copy and the frame being handed out are held.
+ * loop; each pass starts from an empty picture, just as the first decoded pass did. The decoder does not retain the
+ * composited RGBA pictures. It still holds the compressed bytes and block metadata while they are replayed.
  */
 export class GifDecoder {
   readonly width: number;
   readonly height: number;
   readonly frameCount: number;
+  /** Bytes of all composited RGBA pictures together, before any cache decision. */
+  readonly decodedPictureBytes: number;
   /** Display duration of each frame in seconds, after browser style clamping. */
   readonly delays: number[];
   /** Loop count: null means play once, 0 means loop forever, n means n extra loops. */
@@ -59,6 +67,7 @@ export class GifDecoder {
   private readonly reader: omggif.GifReader;
   private readonly blocks: GifBlocks;
   private readonly background: [number, number, number];
+  private readonly needsRestore: boolean;
 
   constructor(
     bytes: Uint8Array,
@@ -80,12 +89,16 @@ export class GifDecoder {
     if (grown && this.width * this.height * n > MAX_GROWN_PIXELS) {
       throw new Error(`the first frame of this GIF needs ${this.width} x ${this.height} pixels, but the file states ${this.reader.width} x ${this.reader.height}. That is too much for ${n} frames`);
     }
+    this.decodedPictureBytes = this.width * this.height * 4 * n;
     this.truncated = !this.blocks.trailer;
     this.loopCount = this.blocks.loopCount;
     this.delays = [];
     let delayClamped = false;
+    let needsRestore = false;
     for (let i = 0; i < n; i++) {
       const info = this.reader.frameInfo(i);
+      const disposal = this.blocks.control[i] ? info.disposal : 0;
+      if (disposal === 3 || disposal === 4) needsRestore = true;
       let cs = this.blocks.control[i] ? info.delay : 0;
       if (cs <= 1 && (clamp || cs === 0)) {
         if (clamp) delayClamped = true;
@@ -94,6 +107,7 @@ export class GifDecoder {
       this.delays.push(cs / 100);
     }
     this.delayClamped = delayClamped;
+    this.needsRestore = needsRestore;
   }
 
   /**
@@ -110,14 +124,17 @@ export class GifDecoder {
     const [bg0, bg1, bg2] = this.background;
     const width = this.width;
     const height = this.height;
-    const canvas = new Uint8Array(width * height * 4); // transparent black
+    // Every buffer is local to this generator invocation, so overlapping passes never share decode state.
+    const canvas = new Uint8Array(width * height * 4);
+    canvas.fill(0); // transparent black at the start of every pass
     const scratch = {
       prefix: new Uint16Array(4096),
       suffix: new Uint8Array(4096),
       stack: new Uint8Array(4097),
     };
     const reused = opts.reuse ? new Uint8Array(width * height * 4) : null;
-    let saved: Uint8Array | null = null;
+    // At most one disposal copy exists in a pass. Copying into it avoids a new allocation for every restored picture.
+    const saved = this.needsRestore ? new Uint8Array(width * height * 4) : null;
     for (let i = 0; i < this.frameCount; i++) {
       const info = this.reader.frameInfo(i);
       if (!this.blocks.control[i]) {
@@ -127,7 +144,7 @@ export class GifDecoder {
       }
       // 4 is not in the standard; browsers treat it as 3
       const restore = info.disposal === 3 || info.disposal === 4;
-      if (restore) saved = canvas.slice();
+      if (restore) saved!.set(canvas);
       if (!drawImage(this.data, info, canvas, width, height, scratch)) state.damagedFrames++;
       // flatten onto the background
       const out = reused ?? new Uint8Array(width * height * 4);
@@ -147,9 +164,75 @@ export class GifDecoder {
             canvas[p] = canvas[p + 1] = canvas[p + 2] = canvas[p + 3] = 0;
           }
         }
-      } else if (restore && saved) {
-        canvas.set(saved);
+      } else if (restore) {
+        canvas.set(saved!);
       }
+    }
+  }
+}
+
+/** How a GIF is played: cached decoded pictures, or repeated decoding from the compressed input. */
+export type GifPlaybackMode = 'cache' | 'replay';
+
+/**
+ * Plays a GIF either from decoded pictures kept in memory or by decoding each pass again. Production chooses the
+ * mode once, from `GIF_FRAME_CACHE_BYTES`; tests can pass a mode explicitly to compare the two paths on one file.
+ */
+export class GifPlayback {
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly decodedPictureBytes: number;
+  readonly delays: number[];
+  readonly loopCount: number | null;
+  readonly delayClamped: boolean;
+  readonly truncated: boolean;
+  readonly usesCache: boolean;
+  /** What the one materializing decode learned, present only in cache mode. */
+  readonly cacheState: GifDecodeState | null;
+  private readonly decoder: GifDecoder | null;
+  private readonly cachedFrames: Uint8Array[] | null;
+
+  constructor(decoder: GifDecoder, mode?: GifPlaybackMode) {
+    this.width = decoder.width;
+    this.height = decoder.height;
+    this.frameCount = decoder.frameCount;
+    this.decodedPictureBytes = decoder.decodedPictureBytes;
+    this.delays = decoder.delays;
+    this.loopCount = decoder.loopCount;
+    this.delayClamped = decoder.delayClamped;
+    this.truncated = decoder.truncated;
+    this.usesCache = (mode ?? (decoder.decodedPictureBytes <= GIF_FRAME_CACHE_BYTES ? 'cache' : 'replay')) === 'cache';
+    if (!this.usesCache) {
+      this.decoder = decoder;
+      this.cacheState = null;
+      this.cachedFrames = null;
+      return;
+    }
+    const state: GifDecodeState = { transparent: false, damagedFrames: 0 };
+    const frames: Uint8Array[] = [];
+    for (const frame of decoder.frames(state)) frames.push(frame);
+    // Cache mode must not retain the compressed input or reader through the decoder: that would make small GIFs
+    // use more memory than materializing them did before.
+    this.decoder = null;
+    this.cacheState = state;
+    this.cachedFrames = frames;
+  }
+
+  /**
+   * Yields one pass. Cache mode yields the stored pictures; replay mode decodes the compressed input again.
+   * The state is restarted for every pass in both modes.
+   */
+  *frames(
+    state: GifDecodeState = { transparent: false, damagedFrames: 0 },
+    opts: { reuse?: boolean } = {},
+  ): Generator<Uint8Array, void, undefined> {
+    if (this.cachedFrames) {
+      state.transparent = this.cacheState!.transparent;
+      state.damagedFrames = this.cacheState!.damagedFrames;
+      yield* this.cachedFrames;
+    } else {
+      yield* this.decoder!.frames(state, opts);
     }
   }
 }
@@ -159,8 +242,8 @@ export class GifDecoder {
  * usual page colour). Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common browsers, so they
  * are raised to 0.1 s; pass `clampDelays: false` to keep the encoded values (0 becomes 0.1 s regardless).
  *
- * This materialises every frame for library callers that ask for them. Node screening uses `GifDecoder` directly and
- * does not keep them.
+ * This materialises every frame for library callers that ask for them. Node screening uses `GifPlayback`: small
+ * enough pictures are kept in a fixed-size cache, and larger ones are decoded again for each pass.
  */
 export function decodeGif(
   bytes: Uint8Array,

@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
-import { damagedGifCountMessage, GifDecoder, gifPlaybackLoops } from '../core/gif.ts';
+import { damagedGifCountMessage, GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import type { MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -184,7 +184,9 @@ function transparentNote(subject: string, background?: [number, number, number])
 }
 
 function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {
-  const gif = new GifDecoder(new Uint8Array(readFileSync(file)), { background: opts.background });
+  const playback = new GifPlayback(new GifDecoder(readFileSync(file), { background: opts.background }));
+  const gif = playback;
+  const cached = playback.usesCache;
   const d = resolveDisplay(display, gif.width, gif.height, 'gif');
   const loop = opts.loop ?? true;
   const total = gif.delays.reduce((a, b) => a + b, 0);
@@ -211,20 +213,29 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     });
   }
   let transparent = false;
+  if (cached) {
+    transparent = playback.cacheState!.transparent;
+    if (transparent) notes.push(transparentNote('The GIF has', opts.background));
+    if (playback.cacheState!.damagedFrames) {
+      reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifCountMessage(playback.cacheState!.damagedFrames, gif.frameCount) });
+    }
+  }
   const frames = (async function* () {
     const state = { transparent: false, damagedFrames: 0 };
     let t = 0;
     for (let l = 0; l < playLoops; l++) {
       let i = 0;
-      for (const data of gif.frames(state, { reuse: opts.reuseGifFrames === true })) {
+      for (const data of playback.frames(state, { reuse: opts.reuseGifFrames === true })) {
         yield { data, t };
         t += gif.delays[i++];
       }
     }
-    transparent = state.transparent;
-    if (transparent) notes.push(transparentNote('The GIF has', opts.background));
-    if (state.damagedFrames) {
-      reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifCountMessage(state.damagedFrames, gif.frameCount) });
+    if (!cached) {
+      transparent = state.transparent;
+      if (transparent) notes.push(transparentNote('The GIF has', opts.background));
+      if (state.damagedFrames) {
+        reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifCountMessage(state.damagedFrames, gif.frameCount) });
+      }
     }
   })();
   const fps = gif.frameCount / Math.max(total, 1e-3);

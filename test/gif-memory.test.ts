@@ -1,21 +1,22 @@
-// GIF screening memory stays independent of the number of decoded pictures.
+// Above the cache budget, GIF screening does not retain every decoded RGBA picture or allocate a disposal copy per frame.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import omggif from 'omggif';
+import { GifDecoder, GifPlayback } from '../src/core/gif.ts';
 import { OUT } from './helpers.ts';
 
-function solidGif(path: string, frames: number): void {
-  const width = 256;
-  const height = 192;
+function solidGif(path: string, frames: number, disposal: number): void {
+  const width = 1024;
+  const height = 768;
   const buf = new Uint8Array(1 << 20);
   const writer = new omggif.GifWriter(buf as unknown as number[], width, height, { loop: 0 });
   const black = new Array(width * height).fill(0);
   const white = new Array(width * height).fill(1);
   for (let i = 0; i < frames; i++) {
-    writer.addFrame(0, 0, width, height, i % 2 ? white : black, { palette: [0x000000, 0xffffff], delay: 10 });
+    writer.addFrame(0, 0, width, height, i % 2 ? white : black, { palette: [0x000000, 0xffffff], delay: 10, disposal });
   }
   writeFileSync(path, buf.slice(0, writer.end()));
 }
@@ -27,15 +28,17 @@ function screenInChild(file: string): { maxRSS: number; frames: number; verdict:
   return JSON.parse(r.stdout);
 }
 
-test('screening a long GIF does not keep its decoded pictures in memory', () => {
+test('screening a large GIF does not retain every decoded picture or disposal copies', () => {
   const still = join(OUT, 'memory-still.gif');
   const flashing = join(OUT, 'memory-long.gif');
-  solidGif(still, 1);
-  solidGif(flashing, 120);
+  solidGif(still, 1, 0);
+  solidGif(flashing, 40, 3);
+  assert.equal(new GifPlayback(new GifDecoder(readFileSync(flashing))).usesCache, false);
   const before = screenInChild(still);
   const after = screenInChild(flashing);
-  assert.equal(after.frames, 240);
-  // 120 decoded 256 x 192 RGBA pictures are 22.5 MiB before object overhead. Screening them streaming needs only
-  // the picture being decoded and the analyzer state. The still file measures the same process and picture size.
-  assert.ok(after.maxRSS - before.maxRSS < 16 * 1024, `peak memory grew by ${after.maxRSS - before.maxRSS} KiB`);
+  assert.equal(after.frames, 80);
+  // 40 decoded 1024 x 768 RGBA pictures are 120 MiB, over the cache budget. Streaming them needs only a small
+  // number of picture-sized buffers, plus garbage awaiting collection. The still file measures the same process, picture size and analyzer state.
+  // Compressed bytes, frame metadata and analyzer time arrays can still grow with the number of pictures.
+  assert.ok(after.maxRSS - before.maxRSS < 64 * 1024, `peak memory grew by ${after.maxRSS - before.maxRSS} KiB`);
 });

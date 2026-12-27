@@ -243,10 +243,14 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   pictures one at a time and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and
   `ANIMEXTS1.0`; a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the
   colour table is black; the picture is at least as large as its first frame, and a file that would need over 512 MB
-  for that is refused). Node screening decodes each picture when it is needed. Loops, and the second screen over
-  black for a transparent GIF, decode the file again instead of keeping every decoded picture. A frame whose
-  picture data stops early gives an `incomplete` warning when a report can be built; some cut files end as an input
-  error with exit code 2 instead of a report.
+  for that is refused). Node screening keeps the composited pictures when they fit the fixed
+  `GIF_FRAME_CACHE_BYTES` budget. Larger GIFs decode each picture when it is needed, and loops, `--fix` and the
+  second screen over black for a transparent GIF decode the compressed file again. This removes retention of the
+  composited RGBA pictures for large files, not every length dependent allocation: compressed bytes, frame metadata
+  and the analyzer's times and timelines still grow with input length. The 512 MB refusal covers only the grown
+  first frame case; there is no general canvas dimension, compressed byte or frame count limit, so huge inputs can
+  still exhaust memory. A frame whose picture data stops early gives an `incomplete` warning when a report can be
+  built; some cut files end as an input error with exit code 2 instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
   last frame to first frame wrap. When a GIF has transparent pixels, no `--background` was given, and the screen

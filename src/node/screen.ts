@@ -2,7 +2,7 @@
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FlashAnalyzer } from '../core/analyzer.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
-import { GifDecoder, gifPlaybackLoops } from '../core/gif.ts';
+import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import type { AreaRule, Reason, Report } from '../core/types.ts';
@@ -207,7 +207,7 @@ export async function fix(
       ? { ...opts, background: [0, 0, 0] }
       : opts;
   if (isGif) {
-    const g = new GifDecoder(new Uint8Array(readFileSync(input)), { background: fixOpts.background });
+    const g = new GifDecoder(readFileSync(input), { background: fixOpts.background });
     if (g.frameCount < 2) throw new Error('the GIF has a single frame; there is no flashing to reduce, so nothing was written');
   }
   const tries: FixResult['tries'] = [];
@@ -306,7 +306,8 @@ async function fixVideo(input: string, out: string, before: Report, tau: number,
 }
 
 async function fixGif(input: string, out: string, before: Report, tau: number, opts: ScreenOptions): Promise<void> {
-  const gif = new GifDecoder(new Uint8Array(readFileSync(input)), { background: opts.background });
+  const playback = new GifPlayback(new GifDecoder(readFileSync(input), { background: opts.background }));
+  const gif = playback;
   // A looping GIF: run three loops so the filter is in its steady state, and write the last loop (its wrap then
   // matches its start). A GIF that plays once is filtered and written once, from its start, and still plays once.
   const total = gif.delays.reduce((a, b) => a + b, 0);
@@ -326,7 +327,7 @@ async function fixGif(input: string, out: string, before: Report, tau: number, o
   let t = 0;
   for (let l = 0; l < playLoops; l++) {
     let i = 0;
-    for (const frame of gif.frames(undefined, { reuse: true })) {
+    for (const frame of playback.frames(undefined, { reuse: true })) {
       const res = filter.process(frame, t);
       if (l === playLoops - 1) {
         for (let p = 0, q = 0; p < res.length; p += 4, q += 3) {
