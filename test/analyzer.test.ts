@@ -554,3 +554,37 @@ test('red failure time includes the last hold only while seven changes remain', 
   // The interval starts at 0.7 s. Nine transitions fall to six at 1.3 s.
   assert.equal(a.finish(2).red.failSeconds, 0.6);
 });
+
+test('time over either rule includes separate failures and counts shared holds once', () => {
+  for (const overlap of [false, true]) {
+    const a = new FlashAnalyzer({ width: 1, height: 1, format: 'rgb', areaRule: 'frame', timeline: false });
+    const black = [0, 0, 0], red = [255, 0, 0], white = [255, 255, 255], grey = [127, 127, 127];
+    // Seven changes from 0.1 to 0.7 s qualify until 1.1 s, including the hold after the last change.
+    for (let i = 0; i <= 7; i++) a.push(i % 2 ? (overlap ? red : white) : black, i / 10);
+    a.push(grey, 1.5); // Let the change away from red expire before the next burst reaches seven.
+    // Red and grey have nearly equal luminance. Only red fails from 2.7 to 3.1 s.
+    for (let i = 0; i <= 7; i++) a.push(i % 2 ? red : grey, 2 + i / 10);
+    const report = a.finish(4);
+    assert.equal(report.general.failSeconds, 0.4);
+    assert.equal(report.red.failSeconds, overlap ? 0.8 : 0.4);
+    assert.equal(report.failSeconds, 0.8);
+  }
+});
+
+test('exactly a quarter of an odd display never exceeds the frame limit', () => {
+  // One source value per cell. Exactly 17 of the 68 rows flash on a 95 by 135 CSS pixel display.
+  for (const extra of [0, 1]) {
+    const a = new FlashAnalyzer({
+      width: 48, height: 68, displayWidth: 95, displayHeight: 135,
+      areaRule: 'frame', format: 'luminance', sampled: false,
+    });
+    const data = new Float32Array(48 * 68);
+    for (let i = 0; i < 8; i++) a.push(data.fill(i % 2, 0, data.length / 4 + extra), i / 10);
+    const r = a.finish(2);
+    assert.equal(r.verdict, extra ? 'fail' : 'warn');
+    assert.equal(r.wcag231, extra ? 'fail' : 'pass');
+    assert.equal(r.general.failSeconds, extra ? 0.4 : 0);
+    assert.deepEqual(r.reasons.filter((x) => x.level !== 'info').map((x) => x.code),
+      [extra ? 'general-flash' : 'general-near-area']);
+  }
+});

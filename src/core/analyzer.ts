@@ -221,6 +221,7 @@ export class FlashAnalyzer {
   private times: Float64Array = new Float64Array(1024);
   private frame = 0;
   private lastT = -Infinity;
+  private failSeconds = 0;
   private notes: string[] = [];
   private extra: Reason[] = [];
   private tl: Timeline;
@@ -261,12 +262,22 @@ export class FlashAnalyzer {
       sampled: options.sampled ?? true,
       media: options.media,
     };
+    // JavaScript callers can supply values outside the TypeScript unions. In particular,
+    // comparisons against a NaN threshold are always false and can turn a failure into a pass.
+    const { areaRule, fps, redBlackFloor, darkLimit } = this.opts;
+    if (!['rgba', 'rgb', 'luminance'].includes(format)) throw new Error('format must be rgba, rgb or luminance');
+    if (!['wcag', 'understanding', 'frame'].includes(areaRule)) throw new Error('areaRule must be wcag, understanding or frame');
+    if (!Number.isFinite(fps) || fps <= 0) throw new Error('fps must be a positive finite number');
+    if (!Number.isFinite(redBlackFloor) || redBlackFloor < 0) throw new Error('redBlackFloor must be finite and nonnegative');
+    // The HDR pass uses Infinity to include changes at every brightness.
+    if (typeof darkLimit !== 'number' || !(darkLimit >= 0)) throw new Error('darkLimit must be nonnegative');
+    this.areaLimit = options.areaLimit ?? areaLimitFor(areaRule, displayWidth, displayHeight);
+    if (!Number.isFinite(this.areaLimit) || this.areaLimit <= 0) throw new Error('areaLimit must be a positive finite number');
     this.gridW = Math.max(1, Math.ceil(displayWidth / CELL_CSS));
     this.gridH = Math.max(1, Math.ceil(displayHeight / CELL_CSS));
     this.cellCssW = displayWidth / this.gridW;
     this.cellCssH = displayHeight / this.gridH;
     this.cellArea = this.cellCssW * this.cellCssH;
-    this.areaLimit = options.areaLimit ?? areaLimitFor(this.opts.areaRule, displayWidth, displayHeight);
     this.nCells = this.gridW * this.gridH;
     this.resampler = new GridResampler(width, height, this.gridW, this.gridH, format);
     this.bW = Math.ceil(this.gridW / BLOCK_CELLS);
@@ -352,6 +363,8 @@ export class FlashAnalyzer {
     if (this.finished) throw new Error('analyzer already finished');
     let time = t ?? this.frame / this.opts.fps;
     if (!Number.isFinite(time)) throw new Error('frame time must be a finite number');
+    // A short frame can throw. Only advance the clock and frame count after accepting its data.
+    this.resampler.run(data);
     if (time <= this.lastT) {
       if (!this.notes.includes('Some frames had non increasing timestamps; they were nudged forward.')) {
         this.notes.push('Some frames had non increasing timestamps; they were nudged forward.');
@@ -368,7 +381,6 @@ export class FlashAnalyzer {
     }
     this.times[f] = time;
 
-    this.resampler.run(data);
     const { L, R, G, B } = this.resampler;
     const n = this.nCells;
     const cutoff = time - 1 + EPS;
@@ -384,8 +396,7 @@ export class FlashAnalyzer {
     const bW = this.bW;
     const gW = this.gridW;
     const nB = bW * this.bH;
-    this.extendThrough(gen, prevT, time);
-    if (doRed) this.extendThrough(red, prevT, time);
+    this.extendThrough(prevT, time);
     gen.hist.fill(0);
     gen.levelTotal.fill(0);
     gen.maxLevel = 0;
@@ -562,6 +573,12 @@ export class FlashAnalyzer {
     return sat[(y + winBH) * W1 + x + winBW] - sat[y * W1 + x + winBW] - sat[(y + winBH) * W1 + x] + sat[y * W1 + x];
   }
 
+  // Divide once after counting cells. Rounding each cell's width and height first
+  // can put exactly a quarter of an odd-sized display just above the frame limit.
+  private areaForCells(count: number): number {
+    return (count * this.opts.displayWidth * this.opts.displayHeight) / this.nCells;
+  }
+
   /** Largest window area of cells with count >= level; fills `best` with its block position. */
   private windowMax(best: { x: number; y: number }, counts: Uint8Array, level: number, total: number): number {
     this.sumBlocks(this.cum);
@@ -582,7 +599,7 @@ export class FlashAnalyzer {
     const width = Math.min(this.gridW, this.winBW * BLOCK_CELLS);
     const height = Math.min(this.gridH, this.winBH * BLOCK_CELLS);
     // Shifting by one cell adds at most one row and one column.
-    const couldCross = max * this.cellArea <= this.areaLimit && (max + width + height) * this.cellArea > this.areaLimit;
+    const couldCross = this.areaForCells(max) <= this.areaLimit && this.areaForCells(max + width + height) > this.areaLimit;
     if (max < total && max < width * height && (level === FAIL_TRANSITIONS || couldCross)) {
       const columns = new Int32Array(this.gridW);
       for (let y = 0; y < this.gridH; y++) {
@@ -601,7 +618,7 @@ export class FlashAnalyzer {
         }
       }
     }
-    return max * this.cellArea;
+    return this.areaForCells(max);
   }
 
   /**
@@ -614,7 +631,7 @@ export class FlashAnalyzer {
     const out = { rate: 0, area: 0, x: 0, y: 0 };
     const limit = this.areaLimit;
     const f = this.frame - 1;
-    const crossing = ch.changed * this.cellArea > limit;
+    const crossing = this.areaForCells(ch.changed) > limit;
     if (crossing) {
       this.sumBlocks(ch.net);
       win.until = time + 1;
@@ -626,7 +643,7 @@ export class FlashAnalyzer {
     for (let y = 0, w = 0; y + this.winBH <= this.bH; y++) {
       for (let x = 0; x + this.winBW <= this.bW; x++, w++) {
         if (crossing) {
-          const net = this.windowSum(x, y) * this.cellArea;
+          const net = this.areaForCells(this.windowSum(x, y));
           const side = net > limit ? 1 : net < -limit ? -1 : 0;
           if (side !== 0 && side !== win.side[w]) {
             win.history.push(w, f);
@@ -664,7 +681,7 @@ export class FlashAnalyzer {
       // Area is needed at level 7 (the WCAG area), and at any level while the field rate is still unknown and the
       // cells at this level could in total exceed the limit.
       const needArea7 = k === FAIL_TRANSITIONS;
-      const canExceed = total * this.cellArea > limit;
+      const canExceed = this.areaForCells(total) > limit;
       if ((rate === 0 && canExceed) || needArea7) {
         const area = total > 0 ? this.windowMax(pos, ch.count, k, total) : 0;
         const rect = this.blockRect(pos.x, pos.y);
@@ -726,15 +743,22 @@ export class FlashAnalyzer {
       this.cum[y * this.bW + x]++;
       total++;
     }
-    return total * this.cellArea > this.areaLimit &&
+    return this.areaForCells(total) > this.areaLimit &&
       this.windowMax({ x: 0, y: 0 }, ch.count, level, total) > this.areaLimit;
   }
 
   // Between pictures the rate can only drop, when a transition turns one second old.
   // Check those instants before adding the new picture. At steady frame rates they
   // coincide with picture boundaries, so no extra area searches are needed.
-  private extendThrough(ch: Channel, start: number, time: number): void {
-    if (!ch.extendedPeak) return;
+  private extendThrough(start: number, time: number): void {
+    // Both channels can only fail from the start of this hold. Their union lasts until the later expiry.
+    const general = this.extendChannel(this.general, start, time);
+    const red = this.doRed ? this.extendChannel(this.red, start, time) : 0;
+    this.failSeconds += Math.max(general, red);
+  }
+
+  private extendChannel(ch: Channel, start: number, time: number): number {
+    if (!ch.extendedPeak) return 0;
     let end = time;
     let failEnd = ch.extendedPeak.rate >= FAIL_TRANSITIONS ? time : start;
     while (ch.nextExpiry < this.frame) {
@@ -760,6 +784,7 @@ export class FlashAnalyzer {
     while (q.length && q[0].t <= cutoff) ch.extendedSum -= q.shift()!.dt;
     const overhang = Math.max(0, cutoff - (q[0].t - q[0].dt));
     this.track(ch, 'extended-flashing', ch.extendedSum - overhang >= EXTENDED_SECONDS - EPS, 'warn', end, ch.extendedPeak);
+    return failEnd - start;
   }
 
   private blockRect(bx: number, by: number): Rect {
@@ -824,7 +849,7 @@ export class FlashAnalyzer {
       : frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
     const fps = knownEnd ? frames / duration : frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
     // The last picture is held too.
-    for (const ch of [this.general, this.red]) this.extendThrough(ch, last, first + duration);
+    this.extendThrough(last, first + duration);
     const reasons: Reason[] = [];
     const windows: WorstWindow[] = [];
     const describe = (s: Segment): string => {
@@ -1002,6 +1027,7 @@ export class FlashAnalyzer {
       wcag231: wcagFail ? 'fail' : 'pass',
       complete: !reasons.some((r) => COVERAGE_CODES.includes(r.code)),
       reasons,
+      failSeconds: round(this.failSeconds, 3),
       general: summary(this.general),
       red: summary(this.red),
       worstWindows: windows,

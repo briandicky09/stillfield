@@ -89,3 +89,19 @@ test('invalid JSON-RPC values return errors without stopping the server', () => 
   const invalid = { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
   assert.deepEqual(replies, [invalid, invalid, invalid, invalid, { jsonrpc: '2.0', id: 7, result: {} }]);
 });
+
+test('screen_media refuses invalid area values and unknown settings instead of using defaults', () => {
+  const path = join(OUT, 'tool-settings.gif');
+  writeWhiteFlashGif(path);
+  const input = [{ area: ['frame'] }, { areaRule: 'frame' }, { area: 'frame' }].map((settings, id) =>
+    JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: {
+      name: 'screen_media', arguments: { path_or_url: path, display: '32x32', ...settings },
+    } })).join('\n') + '\n';
+  const r = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'src', 'mcp.ts')], { input, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const replies = r.stdout.trim().split('\n').map((line) => JSON.parse(line)).sort((a, b) => a.id - b.id);
+  assert.equal(replies[2].result.structuredContent.verdict, 'fail');
+  assert.deepEqual(replies.map((x) => x.result.isError), [true, true, false]);
+  assert.match(replies[0].result.content[0].text, /area must be/);
+  assert.match(replies[1].result.content[0].text, /areaRule/);
+});

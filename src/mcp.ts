@@ -54,10 +54,15 @@ async function callTool(params: Json): Promise<Json> {
   const target = args.path_or_url;
   const bad = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
   if (typeof target !== 'string' || !target) return bad('path_or_url is required');
+  for (const key of Object.keys(args)) {
+    if (!Object.hasOwn(TOOL.inputSchema.properties, key)) return bad(`Unknown screen_media argument "${key}"`);
+  }
   if (args.display !== undefined && typeof args.display !== 'string') {
     return bad('display must be text');
   }
-  if (args.area !== undefined && !AREAS.includes(String(args.area))) return bad(`area must be one of ${AREAS.join(', ')}`);
+  if (args.area !== undefined && (typeof args.area !== 'string' || !AREAS.includes(args.area))) {
+    return bad(`area must be one of ${AREAS.join(', ')}`);
+  }
   if (args.duration !== undefined && !(typeof args.duration === 'number' && args.duration > 0 && args.duration <= MAX_DURATION)) {
     return bad(`duration must be a number of seconds above 0 and at most ${MAX_DURATION}`);
   }

@@ -226,10 +226,10 @@ async function main(argv: string[]): Promise<number> {
         report = res.before;
         jsonOut.push({ before: strip(res.before, values.timeline), after: strip(res.after, values.timeline), output: res.output, tries: res.tries });
         if (!values.json) {
-          printText(values.quiet ? quietLine(res.before) : formatText(res.before, { color }));
+          printText(values.quiet ? quietLine(res.before, opts.loop) : formatText(res.before, { color }));
           printText('');
           printText(`Reduced flash version written to ${res.output} (${res.tries.length} ${res.tries.length === 1 ? 'try' : 'tries'}, time constant ${res.tries[res.tries.length - 1].tau} s). Screen of the written file:`);
-          printText(values.quiet ? quietLine(res.after) : formatText(res.after, { color }));
+          printText(values.quiet ? quietLine(res.after, opts.loop) : formatText(res.after, { color }));
           printText(
             res.after.wcag231 === 'fail'
               ? 'The written file still fails the screen. Edit the source; the filter could not bring it under the thresholds.'
@@ -244,7 +244,7 @@ async function main(argv: string[]): Promise<number> {
         report = await screen(input, opts);
         reports.push(report);
         jsonOut.push(strip(report, values.timeline));
-        if (!values.json) printText(values.quiet ? quietLine(report) : formatText(report, { color }));
+        if (!values.json) printText(values.quiet ? quietLine(report, opts.loop) : formatText(report, { color }));
       }
       if (report.verdict === 'fail' || (values.strict && report.verdict === 'warn')) code = Math.max(code, 1);
       if (values.fix && reports[reports.length - 1].wcag231 === 'fail') code = Math.max(code, 1);
@@ -286,8 +286,9 @@ function strip(r: Report, timeline?: boolean): Report {
   return rest as Report;
 }
 
-function quietLine(r: Report): string {
-  return `${r.verdict.toUpperCase()} ${r.media.source}`;
+function quietLine(r: Report, loop: boolean): string {
+  const once = !loop && r.media.kind === 'gif' && r.media.frames > 1;
+  return `${r.verdict.toUpperCase()} ${r.media.source}${once ? ' (screened once)' : ''}`;
 }
 
 // A pipe can still have a large JSON report queued when main returns.

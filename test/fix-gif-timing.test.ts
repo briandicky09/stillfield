@@ -54,3 +54,15 @@ test('--fix filters dark red flashes detected with --red-floor 0', () => {
   assert.equal(after.red.maxFlashesPerSecond, 0);
   assert.equal(after.wcag231, 'pass');
 });
+
+test('quiet --fix qualifies a single play of a looping GIF', () => {
+  const input = join(OUT, 'quiet-loop.gif');
+  const bytes = new Uint8Array(4096);
+  const gif = new omggif.GifWriter(bytes as unknown as number[], 16, 16, { loop: 0, palette: [0, 0xffffff] });
+  for (const i of [0, 1]) gif.addFrame(0, 0, 16, 16, new Array(256).fill(i), { delay: 10 });
+  writeFileSync(input, bytes.slice(0, gif.end()));
+  assert.equal(runCli([input, '--area', 'frame', '-q']).code, 1);
+  const r = runCli([input, '--area', 'frame', '--fix', '--no-loop', '-q']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.match(/^PASS .*screened once/gm)?.length, 2, r.stdout);
+});
