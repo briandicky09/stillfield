@@ -240,11 +240,13 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   - Among several video tracks the default one is screened, as players do. Cover pictures and tracks of a single
     frame (the still in an animated AVIF) are passed over when the container names the number of frames; Matroska does not.
 - **GIF**: decoded in JavaScript, in Node and the browser: omggif (MIT) reads the blocks, Stillfield decodes the
-  pictures and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and `ANIMEXTS1.0`;
-  a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the colour table is
-  black; the picture is at least as large as its first frame, and a file that would need over 512 MB for that is refused). A frame whose picture data stops early
-  gives an `incomplete` warning when a report can be built; some cut files end as an input error with exit code 2
-  instead of a report.
+  pictures one at a time and handles disposal, transparency and loop markers the way browsers do (`NETSCAPE2.0` and
+  `ANIMEXTS1.0`; a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the
+  colour table is black; the picture is at least as large as its first frame, and a file that would need over 512 MB
+  for that is refused). Node screening decodes each picture when it is needed. Loops, and the second screen over
+  black for a transparent GIF, decode the file again instead of keeping every decoded picture. A frame whose
+  picture data stops early gives an `incomplete` warning when a report can be built; some cut files end as an input
+  error with exit code 2 instead of a report.
   Understanding 2.3.1: "For short clips that might be looped (such as GIF animations), the content should be
   analyzed while looping." A looping GIF is analysed for at least two full loops and at least 6 s, including the
   last frame to first frame wrap. When a GIF has transparent pixels, no `--background` was given, and the screen

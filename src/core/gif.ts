@@ -24,6 +24,14 @@ export interface GifFrames {
   damagedFrames: number;
 }
 
+/** What one decoding pass learns from the pictures themselves. */
+export interface GifDecodeState {
+  /** True when any shown pixel was transparent (and so took the background colour). */
+  transparent: boolean;
+  /** Frames whose picture data stopped before the frame was full. */
+  damagedFrames: number;
+}
+
 /**
  * The pixels of all frames together (512 MB) that a picture may have which grows for its first frame. A few bytes can
  * ask for any size. Browsers refuse the largest ones as well.
@@ -31,81 +39,158 @@ export interface GifFrames {
 const MAX_GROWN_PIXELS = 1 << 27;
 
 /**
+ * Reads a GIF's structure once and decodes its pictures one at a time. `frames()` can be started again for another
+ * loop; each pass starts from an empty picture, just as the first decoded pass did.
+ * Only the compressed bytes, the canvas, at most one saved disposal copy and the frame being handed out are held.
+ */
+export class GifDecoder {
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  /** Display duration of each frame in seconds, after browser style clamping. */
+  readonly delays: number[];
+  /** Loop count: null means play once, 0 means loop forever, n means n extra loops. */
+  readonly loopCount: number | null;
+  /** True when at least one delay of 0 or 0.01 s was raised to 0.1 s. */
+  readonly delayClamped: boolean;
+  /** True when the block structure stops before the GIF trailer. */
+  readonly truncated: boolean;
+  private readonly data: Uint8Array;
+  private readonly reader: omggif.GifReader;
+  private readonly blocks: GifBlocks;
+  private readonly background: [number, number, number];
+
+  constructor(
+    bytes: Uint8Array,
+    opts: { background?: [number, number, number]; clampDelays?: boolean } = {},
+  ) {
+    this.background = opts.background ?? [255, 255, 255];
+    const clamp = opts.clampDelays ?? true;
+    this.blocks = readBlocks(bytes);
+    // omggif throws on plain text blocks. Browsers do not show them, so they are cut out first.
+    this.data = withoutRanges(bytes, this.blocks.plainText);
+    this.reader = new omggif.GifReader(this.data as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
+    const n = this.reader.numFrames();
+    this.frameCount = n;
+    // Browsers make the picture as large as its first frame needs, whatever size the file states.
+    const first = n > 0 ? this.reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
+    this.width = Math.max(this.reader.width, first.x + first.width);
+    this.height = Math.max(this.reader.height, first.y + first.height);
+    const grown = this.width * this.height > this.reader.width * this.reader.height;
+    if (grown && this.width * this.height * n > MAX_GROWN_PIXELS) {
+      throw new Error(`the first frame of this GIF needs ${this.width} x ${this.height} pixels, but the file states ${this.reader.width} x ${this.reader.height}. That is too much for ${n} frames`);
+    }
+    this.truncated = !this.blocks.trailer;
+    this.loopCount = this.blocks.loopCount;
+    this.delays = [];
+    let delayClamped = false;
+    for (let i = 0; i < n; i++) {
+      const info = this.reader.frameInfo(i);
+      let cs = this.blocks.control[i] ? info.delay : 0;
+      if (cs <= 1 && (clamp || cs === 0)) {
+        if (clamp) delayClamped = true;
+        cs = 10;
+      }
+      this.delays.push(cs / 100);
+    }
+    this.delayClamped = delayClamped;
+  }
+
+  /**
+   * Decodes one full pass through the pictures. The returned frames are flattened onto the background. They are
+   * independent copies unless `reuse` is true; then the same buffer is rewritten for the next picture and the caller
+   * must not keep it. `state` is restarted for this pass and filled in as the pictures are decoded.
+   */
+  *frames(
+    state: GifDecodeState = { transparent: false, damagedFrames: 0 },
+    opts: { reuse?: boolean } = {},
+  ): Generator<Uint8Array, void, undefined> {
+    state.transparent = false;
+    state.damagedFrames = 0;
+    const [bg0, bg1, bg2] = this.background;
+    const width = this.width;
+    const height = this.height;
+    const canvas = new Uint8Array(width * height * 4); // transparent black
+    const scratch = {
+      prefix: new Uint16Array(4096),
+      suffix: new Uint8Array(4096),
+      stack: new Uint8Array(4097),
+    };
+    const reused = opts.reuse ? new Uint8Array(width * height * 4) : null;
+    let saved: Uint8Array | null = null;
+    for (let i = 0; i < this.frameCount; i++) {
+      const info = this.reader.frameInfo(i);
+      if (!this.blocks.control[i]) {
+        // omggif repeats the previous image's control block here; it holds for one image only
+        info.delay = info.disposal = 0;
+        info.transparent_index = null;
+      }
+      // 4 is not in the standard; browsers treat it as 3
+      const restore = info.disposal === 3 || info.disposal === 4;
+      if (restore) saved = canvas.slice();
+      if (!drawImage(this.data, info, canvas, width, height, scratch)) state.damagedFrames++;
+      // flatten onto the background
+      const out = reused ?? new Uint8Array(width * height * 4);
+      for (let p = 0; p < canvas.length; p += 4) {
+        const a = canvas[p + 3] / 255;
+        if (a < 1) state.transparent = true;
+        out[p] = Math.round(canvas[p] * a + bg0 * (1 - a));
+        out[p + 1] = Math.round(canvas[p + 1] * a + bg1 * (1 - a));
+        out[p + 2] = Math.round(canvas[p + 2] * a + bg2 * (1 - a));
+        out[p + 3] = 255;
+      }
+      yield out;
+      if (info.disposal === 2) {
+        for (let y = info.y; y < info.y + info.height && y < height; y++) {
+          for (let x = info.x; x < info.x + info.width && x < width; x++) {
+            const p = (y * width + x) * 4;
+            canvas[p] = canvas[p + 1] = canvas[p + 2] = canvas[p + 3] = 0;
+          }
+        }
+      } else if (restore && saved) {
+        canvas.set(saved);
+      }
+    }
+  }
+}
+
+/**
  * Decodes every frame of a GIF. Transparent pixels are composited onto `background` (sRGB, default white, the
  * usual page colour). Frame delays of 0 or 1 hundredth of a second are played at 100 ms by common browsers, so they
  * are raised to 0.1 s; pass `clampDelays: false` to keep the encoded values (0 becomes 0.1 s regardless).
+ *
+ * This materialises every frame for library callers that ask for them. Node screening uses `GifDecoder` directly and
+ * does not keep them.
  */
 export function decodeGif(
   bytes: Uint8Array,
   opts: { background?: [number, number, number]; clampDelays?: boolean } = {},
 ): GifFrames {
-  const bg = opts.background ?? [255, 255, 255];
-  const clamp = opts.clampDelays ?? true;
-  const blocks = readBlocks(bytes);
-  // omggif throws on plain text blocks. Browsers do not show them, so they are cut out first.
-  const data = withoutRanges(bytes, blocks.plainText);
-  const reader = new omggif.GifReader(data as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
-  const n = reader.numFrames();
-  // Browsers make the picture as large as its first frame needs, whatever size the file states.
-  const first = n > 0 ? reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
-  const width = Math.max(reader.width, first.x + first.width);
-  const height = Math.max(reader.height, first.y + first.height);
-  const grown = width * height > reader.width * reader.height;
-  if (grown && width * height * n > MAX_GROWN_PIXELS) {
-    throw new Error(`the first frame of this GIF needs ${width} x ${height} pixels, but the file states ${reader.width} x ${reader.height}. That is too much for ${n} frames`);
-  }
-  const canvas = new Uint8Array(width * height * 4); // transparent black
-  let saved: Uint8Array | null = null;
+  const decoder = new GifDecoder(bytes, opts);
+  const state: GifDecodeState = { transparent: false, damagedFrames: 0 };
   const frames: Uint8Array[] = [];
-  const delays: number[] = [];
-  let delayClamped = false;
-  let transparent = false;
-  let damagedFrames = 0;
-  for (let i = 0; i < n; i++) {
-    const info = reader.frameInfo(i);
-    if (!blocks.control[i]) {
-      // omggif repeats the previous image's control block here; it holds for one image only
-      info.delay = info.disposal = 0;
-      info.transparent_index = null;
-    }
-    // 4 is not in the standard; browsers treat it as 3
-    const restore = info.disposal === 3 || info.disposal === 4;
-    if (restore) saved = canvas.slice();
-    if (!drawImage(data, info, canvas, width, height)) damagedFrames++;
-    // flatten onto the background
-    const out = new Uint8Array(width * height * 4);
-    for (let p = 0; p < canvas.length; p += 4) {
-      const a = canvas[p + 3] / 255;
-      if (a < 1) transparent = true;
-      out[p] = Math.round(canvas[p] * a + bg[0] * (1 - a));
-      out[p + 1] = Math.round(canvas[p + 1] * a + bg[1] * (1 - a));
-      out[p + 2] = Math.round(canvas[p + 2] * a + bg[2] * (1 - a));
-      out[p + 3] = 255;
-    }
-    frames.push(out);
-    let cs = info.delay;
-    if (cs <= 1 && (clamp || cs === 0)) {
-      if (clamp) delayClamped = true;
-      cs = 10;
-    }
-    delays.push(cs / 100);
-    if (info.disposal === 2) {
-      for (let y = info.y; y < info.y + info.height && y < height; y++) {
-        for (let x = info.x; x < info.x + info.width && x < width; x++) {
-          const p = (y * width + x) * 4;
-          canvas[p] = canvas[p + 1] = canvas[p + 2] = canvas[p + 3] = 0;
-        }
-      }
-    } else if (restore && saved) {
-      canvas.set(saved);
-    }
-  }
-  return { width, height, frames, delays, loopCount: blocks.loopCount, delayClamped, transparent, truncated: !blocks.trailer, damagedFrames };
+  for (const frame of decoder.frames(state)) frames.push(frame);
+  return {
+    width: decoder.width,
+    height: decoder.height,
+    frames,
+    delays: decoder.delays,
+    loopCount: decoder.loopCount,
+    delayClamped: decoder.delayClamped,
+    transparent: state.transparent,
+    truncated: decoder.truncated,
+    damagedFrames: state.damagedFrames,
+  };
+}
+
+/** The warning for a number of damaged GIF frames. */
+export function damagedGifCountMessage(damagedFrames: number, frameCount: number): string {
+  return `The picture data of ${damagedFrames} of ${frameCount} frames stops early, so the file is damaged and those frames were only partly screened.`;
 }
 
 /** The warning for a GIF with damaged frames, in the command line and on the web page. */
 export function damagedGifMessage(gif: GifFrames): string {
-  return `The picture data of ${gif.damagedFrames} of ${gif.frames.length} frames stops early, so the file is damaged and those frames were only partly screened.`;
+  return damagedGifCountMessage(gif.damagedFrames, gif.frames.length);
 }
 
 /** First row and row step of the four passes of an interlaced image. */
@@ -116,7 +201,14 @@ const PASSES = [[0, 8], [4, 8], [2, 4], [1, 2]] as const;
  * An index that is not in the colour table is black, as in browsers.
  * Returns false when the data ends before the image is full.
  */
-function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: number, height: number): boolean {
+function drawImage(
+  b: Uint8Array,
+  f: omggif.Frame,
+  canvas: Uint8Array,
+  width: number,
+  height: number,
+  scratch?: { prefix: Uint16Array; suffix: Uint8Array; stack: Uint8Array },
+): boolean {
   const total = f.width * f.height;
   const palette = f.palette_offset;
   let col = 0;
@@ -146,9 +238,9 @@ function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: nu
   const minBits = b[p++];
   if (minBits > 11) return total === 0;
   const clear = 1 << minBits;
-  const prefix = new Uint16Array(4096);
-  const suffix = new Uint8Array(4096);
-  const stack = new Uint8Array(4097);
+  const prefix = scratch?.prefix ?? new Uint16Array(4096);
+  const suffix = scratch?.suffix ?? new Uint8Array(4096);
+  const stack = scratch?.stack ?? new Uint8Array(4097);
   let next = clear + 2;
   let size = minBits + 1;
   let prev = -1;
@@ -198,6 +290,18 @@ function drawImage(b: Uint8Array, f: omggif.Frame, canvas: Uint8Array, width: nu
 }
 
 /**
+ * The number of full loops analysed for a GIF. A looping GIF is played for at least `minLoops` full loops and at
+ * least `minSeconds`, so the last to first frame wrap is included. A GIF that plays once is played once.
+ */
+export function gifPlaybackLoops(frameCount: number, total: number, loopCount: number | null, minSeconds = 6, minLoops = 2): number {
+  return loopCount === null || frameCount < 2
+    ? 1
+    : loopCount === 0
+      ? Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3)))
+      : Math.min(loopCount + 1, Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3))));
+}
+
+/**
  * Timestamps for analysing a GIF while looping (Understanding 2.3.1). A looping GIF is played for at least
  * `minLoops` full loops and at least `minSeconds`, so the last to first frame wrap is included. A GIF that plays
  * once is played once.
@@ -208,11 +312,7 @@ export function loopGifFrames(
   minLoops = 2,
 ): { frame: number; t: number }[] {
   const total = gif.delays.reduce((a, b) => a + b, 0);
-  const loops = gif.loopCount === null || gif.frames.length < 2
-    ? 1
-    : gif.loopCount === 0
-      ? Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3)))
-      : Math.min(gif.loopCount + 1, Math.max(minLoops, Math.ceil(minSeconds / Math.max(total, 1e-3))));
+  const loops = gifPlaybackLoops(gif.frames.length, total, gif.loopCount, minSeconds, minLoops);
   const out: { frame: number; t: number }[] = [];
   let t = 0;
   for (let l = 0; l < loops; l++) {

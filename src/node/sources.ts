@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
-import { damagedGifMessage, decodeGif, loopGifFrames } from '../core/gif.ts';
+import { damagedGifCountMessage, GifDecoder, gifPlaybackLoops } from '../core/gif.ts';
 import type { MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -24,6 +24,8 @@ export interface OpenOptions {
   background?: [number, number, number];
   /** Stop reading a video after this many seconds. */
   maxSeconds?: number;
+  /** Reuse one GIF frame buffer while screening. Leave false when frames are kept or processed later. */
+  reuseGifFrames?: boolean;
 }
 
 export interface Source {
@@ -38,6 +40,7 @@ export interface Source {
   fps: number;
   /** Pixel size of the media itself (after display rotation), for the report. */
   mediaSize?: { width: number; height: number };
+  /** Notes about the source. GIF decoding notes are complete after the frames have been consumed. */
   notes: string[];
   /** True when the frames are samples Stillfield took (page capture); false when they are the content's own frames. */
   sampled: boolean;
@@ -51,7 +54,7 @@ export interface Source {
   reasons?: import('../core/types.ts').Reason[];
   /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
   hdr?: boolean;
-  /** True when any shown pixel in the source was transparent (GIF). */
+  /** True when any shown pixel in the source was transparent (GIF); complete after the frames have been consumed. */
   transparent?: boolean;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
 }
@@ -181,43 +184,65 @@ function transparentNote(subject: string, background?: [number, number, number])
 }
 
 function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {
-  const gif = decodeGif(new Uint8Array(readFileSync(file)), { background: opts.background });
+  const gif = new GifDecoder(new Uint8Array(readFileSync(file)), { background: opts.background });
   const d = resolveDisplay(display, gif.width, gif.height, 'gif');
   const loop = opts.loop ?? true;
-  const seq = loopGifFrames(loop ? gif : { ...gif, loopCount: null });
-  // loopGifFrames adds an end marker for callers without explicit hold times.
-  if (gif.frames.length > 1) seq.pop();
-  const notes: string[] = [];
   const total = gif.delays.reduce((a, b) => a + b, 0);
-  const loops = seq.length / gif.frames.length;
-  const endTime = loops * total;
-  if (loop && gif.loopCount !== null && gif.frames.length > 1) {
-    notes.push(`GIF screened while looping: ${endTime.toFixed(2)} s, ${loops} loops of ${total.toFixed(2)} s.`);
-  } else if (!loop && gif.loopCount !== null && gif.frames.length > 1) {
+  // loopGifFrames adds an end marker for callers without explicit hold times; playback itself has no such frame.
+  const playLoops = gifPlaybackLoops(gif.frameCount, total, loop ? gif.loopCount : null);
+  const endTime = playLoops * total;
+  const notes: string[] = [];
+  if (loop && gif.loopCount !== null && gif.frameCount > 1) {
+    notes.push(`GIF screened while looping: ${endTime.toFixed(2)} s, ${playLoops} loops of ${total.toFixed(2)} s.`);
+  } else if (!loop && gif.loopCount !== null && gif.frameCount > 1) {
     notes.push(`Looping GIF screened once (${total.toFixed(2)} s).`);
-  } else if (gif.frames.length > 1) {
+  } else if (gif.frameCount > 1) {
     notes.push(`GIF plays once (${total.toFixed(2)} s).`);
   }
   if (gif.delayClamped) {
     notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.');
   }
-  if (gif.transparent) notes.push(transparentNote('The GIF has', opts.background));
   const reasons: Reason[] = [];
   if (gif.truncated) {
     reasons.push({
       code: 'incomplete',
       level: 'warn',
-      message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.`,
+      message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frameCount} frames were read and later frames may be missing.`,
     });
   }
-  if (gif.damagedFrames) {
-    reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
-  }
+  let transparent = false;
   const frames = (async function* () {
-    for (const s of seq) yield { data: gif.frames[s.frame], t: s.t };
+    const state = { transparent: false, damagedFrames: 0 };
+    let t = 0;
+    for (let l = 0; l < playLoops; l++) {
+      let i = 0;
+      for (const data of gif.frames(state, { reuse: opts.reuseGifFrames === true })) {
+        yield { data, t };
+        t += gif.delays[i++];
+      }
+    }
+    transparent = state.transparent;
+    if (transparent) notes.push(transparentNote('The GIF has', opts.background));
+    if (state.damagedFrames) {
+      reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifCountMessage(state.damagedFrames, gif.frameCount) });
+    }
   })();
-  const fps = gif.frames.length / Math.max(total, 1e-3);
-  return { kind: 'gif', source: file, width: gif.width, height: gif.height, format: 'rgba', display: d, fps, endTime, notes, sampled: false, reasons, transparent: gif.transparent, frames };
+  const fps = gif.frameCount / Math.max(total, 1e-3);
+  return {
+    kind: 'gif',
+    source: file,
+    width: gif.width,
+    height: gif.height,
+    format: 'rgba',
+    display: d,
+    fps,
+    endTime,
+    notes,
+    sampled: false,
+    reasons,
+    get transparent() { return transparent; },
+    frames,
+  };
 }
 
 function naturalSort(a: string, b: string): number {
