@@ -387,6 +387,108 @@ test('SARIF identifies a literal backslash in a Unix filename', { skip: process.
   assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, 'flash%5Cone.gif');
 });
 
+test('a pull request head checkout screens media from earlier commits in the pull request', async () => {
+  const root = join(OUT, 'action-pr-head-event');
+  const repo = join(root, 'repo');
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'test');
+  writeFileSync(join(repo, 'base.txt'), 'base');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), join(repo, 'flash.gif'));
+  git('add', '.');
+  git('commit', '-qm', 'add flashing media');
+  writeFileSync(join(repo, 'later.txt'), 'later');
+  git('add', '.');
+  git('commit', '-qm', 'later text');
+  const head = git('rev-parse', 'HEAD');
+  const event = join(root, 'event.json');
+  writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }));
+  const r = runAction(repo, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_SARIF: join(root, 'result.sarif') });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL flash\.gif/);
+});
+
+test('a pull request target base checkout screens the pull request head', async () => {
+  const root = join(OUT, 'action-pr-target-event');
+  const repo = join(root, 'repo');
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'test');
+  writeFileSync(join(repo, 'base.txt'), 'base');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  writeFileSync(join(repo, 'base-later.txt'), 'base later');
+  git('add', '.');
+  git('commit', '-qm', 'base later');
+  const base = git('rev-parse', 'HEAD');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), join(repo, 'flash.gif'));
+  git('add', '.');
+  git('commit', '-qm', 'pull request media');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', base);
+  const event = join(root, 'event.json');
+  writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }));
+  const r = runAction(repo, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_SARIF: join(root, 'result.sarif') });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL flash\.gif/);
+});
+
+test('a pull request target checkout fetches a fork head from the event repository', async () => {
+  const root = join(OUT, 'action-pr-target-fork-event');
+  const baseRepo = join(root, 'base');
+  const headRepo = join(root, 'head');
+  const checkout = join(root, 'checkout');
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(baseRepo, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git(baseRepo, 'init', '-q');
+  git(baseRepo, 'config', 'user.email', 'test@example.invalid');
+  git(baseRepo, 'config', 'user.name', 'test');
+  writeFileSync(join(baseRepo, 'base.txt'), 'base');
+  git(baseRepo, 'add', '.');
+  git(baseRepo, 'commit', '-qm', 'base');
+  const base = git(baseRepo, 'rev-parse', 'HEAD');
+  git(root, 'clone', '-q', baseRepo, headRepo);
+  git(headRepo, 'config', 'user.email', 'test@example.invalid');
+  git(headRepo, 'config', 'user.name', 'test');
+  git(headRepo, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  copyFileSync(await writeClip('fail-full-4hz', '.gif'), join(headRepo, 'flash.gif'));
+  git(headRepo, 'add', '.');
+  git(headRepo, 'commit', '-qm', 'fork media');
+  const head = git(headRepo, 'rev-parse', 'HEAD');
+  git(root, 'clone', '-q', baseRepo, checkout);
+  assert.notEqual(spawnSync('git', ['cat-file', '-e', head], { cwd: checkout }).status, 0);
+  const event = join(root, 'event.json');
+  writeFileSync(event, JSON.stringify({ pull_request: {
+    base: { sha: base, repo: { clone_url: baseRepo } },
+    head: { sha: head, repo: { clone_url: headRepo } },
+  } }));
+  const r = runAction(checkout, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '', INPUT_SARIF: join(root, 'result.sarif') });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL flash\.gif/);
+});
+
 test('a summary write error still leaves the SARIF report available', () => {
   const dir = join(OUT, 'action-summary-error');
   mkdirSync(dir, { recursive: true });
