@@ -62,3 +62,9 @@ test('the CLI rejects invalid length limits', () => {
     assert.match(result.stderr, /--max-seconds must be a positive number/);
   }
 });
+
+test('the CLI rejects a length limit with --fix before reading the input', () => {
+  const result = runCli(['unused.mp4', '--fix', '--max-seconds', '2']);
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /--max-seconds cannot be used with --fix/);
+});
