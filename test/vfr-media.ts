@@ -121,8 +121,9 @@ export function writeSteadyClip(root: string, rate: string, ext: 'webm' | 'mp4')
 
 /** A real 30 fps WebM with one 20 ms hold between its fourth and fifth pictures. */
 export function writeShortHoldWebm(root: string): string {
+  const base = writeSteadyClip(root, '30', 'webm');
   const file = join(root, 'short-hold.webm');
-  encode(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=32x32:r=30',
-    '-vf', 'settb=expr=1/1000,setpts=if(eq(N\\,4)\\,120\\,PTS)', '-frames:v', '8', '-fps_mode', 'passthrough', ...webmEncoder, file]);
+  // Change packet timestamps after encoding, so the encoder cannot quantize the invented hold back to 30 fps.
+  encode(['-v', 'error', '-y', '-i', base, '-c', 'copy', '-bsf:v', "setts=ts='if(eq(N\\,4)\\,120\\,TS)'", file]);
   return file;
 }
