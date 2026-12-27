@@ -39,6 +39,15 @@ function buildAxis(src: number, dst: number): Axis {
   return { start, count, targets, weights };
 }
 
+// Half of any entry in the linear table is exactly representable in Float32.
+// Round each row average before averaging the two rows, just as the box filter does.
+function average4(data: ArrayLike<number>, top: number, bottom: number, stride: number): number {
+  const lut = SRGB_TO_LINEAR;
+  const a = Math.fround((lut[data[top]] + lut[data[top + stride]]) * 0.5);
+  const b = Math.fround((lut[data[bottom]] + lut[data[bottom + stride]]) * 0.5);
+  return Math.fround((a + b) * 0.5);
+}
+
 export class GridResampler {
   readonly srcW: number;
   readonly srcH: number;
@@ -55,6 +64,9 @@ export class GridResampler {
   readonly G: Float32Array;
   readonly B: Float32Array;
   readonly L: Float32Array;
+  /** Exact matches to the preceding frame, only for whole 2 x 2 colour cells. */
+  readonly unchanged: Uint8Array | null;
+  private havePrevious = false;
 
   constructor(srcW: number, srcH: number, gridW: number, gridH: number, format: PixelFormat) {
     this.srcW = srcW;
@@ -72,6 +84,33 @@ export class GridResampler {
     this.G = new Float32Array(n);
     this.B = new Float32Array(n);
     this.L = new Float32Array(n);
+    this.unchanged = format !== 'luminance' && srcW === 2 * gridW && srcH === 2 * gridH ? new Uint8Array(n) : null;
+  }
+
+  // A decoded video normally has exactly two pixels on each axis per cell.
+  // Each pixel belongs to just one cell, with no fractional edges to look up.
+  private runPairs(data: ArrayLike<number>, stride: number, unchanged: Uint8Array): void {
+    const { srcW, gridW, gridH, R, G, B, L, havePrevious } = this;
+    const row = srcW * stride;
+    this.havePrevious = false;
+    for (let y = 0, i = 0; y < gridH; y++) {
+      let p = 2 * y * row;
+      for (let x = 0; x < gridW; x++, i++, p += 2 * stride) {
+        const r = average4(data, p, p + row, stride);
+        const g = average4(data, p + 1, p + row + 1, stride);
+        const b = average4(data, p + 2, p + row + 2, stride);
+        if (havePrevious && r === R[i] && g === G[i] && b === B[i]) {
+          unchanged[i] = 1;
+          continue;
+        }
+        unchanged[i] = 0;
+        R[i] = r;
+        G[i] = g;
+        B[i] = b;
+        L[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+    }
+    this.havePrevious = true;
   }
 
   /** Resamples one frame. `data` is Uint8 RGBA/RGB (sRGB) or Float32 linear luminance. */
@@ -83,6 +122,7 @@ export class GridResampler {
     if (data.length < srcW * srcH * stride) {
       throw new Error(`frame has ${data.length} values, expected ${srcW * srcH * stride}`);
     }
+    if (this.unchanged) return this.runPairs(data, stride, this.unchanged);
     R.fill(0);
     G.fill(0);
     B.fill(0);

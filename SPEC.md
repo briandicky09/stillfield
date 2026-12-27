@@ -125,6 +125,11 @@ blinking detail does not trigger it.
    adds linearly; Note 4 of the luminance definition says to use the average colour of dithered areas). A cell is
    about 0.06 degree at the reference viewing distance (341 px = 10 degrees), under the 0.1 degree pattern
    exception, so balanced patterns finer than a cell average out and coarser ones do not.
+   For exactly 2 x 2 source pixels per cell, the RGB and RGBA paths average each pair horizontally, then average
+   the two rows. Each average is rounded to Float32 as in the general area filter. If all three linear values
+   equal the preceding frame's values exactly, the thresholds are unchanged and the cell has no pending
+   transitions or red side to expire, its trackers can stay as they are. The cell still contributes to the
+   frame's mean luminance. Time, window counts and warnings advance on every frame.
 2. **Luminance transitions**, per cell. A zigzag tracker holds the last confirmed extreme (peak or valley) and the
    running extreme of the current leg. A leg counts as a transition **at the first frame where** it spans 0.1 or
    more from the last extreme **and** its darker end is below 0.8. For a rising leg the darker end is the start;
