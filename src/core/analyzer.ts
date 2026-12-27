@@ -221,6 +221,7 @@ export class FlashAnalyzer {
   private times: Float64Array = new Float64Array(1024);
   private frame = 0;
   private lastT = -Infinity;
+  private failSeconds = 0;
   private notes: string[] = [];
   private extra: Reason[] = [];
   private tl: Timeline;
@@ -384,8 +385,7 @@ export class FlashAnalyzer {
     const bW = this.bW;
     const gW = this.gridW;
     const nB = bW * this.bH;
-    this.extendThrough(gen, prevT, time);
-    if (doRed) this.extendThrough(red, prevT, time);
+    this.extendThrough(prevT, time);
     gen.hist.fill(0);
     gen.levelTotal.fill(0);
     gen.maxLevel = 0;
@@ -733,8 +733,15 @@ export class FlashAnalyzer {
   // Between pictures the rate can only drop, when a transition turns one second old.
   // Check those instants before adding the new picture. At steady frame rates they
   // coincide with picture boundaries, so no extra area searches are needed.
-  private extendThrough(ch: Channel, start: number, time: number): void {
-    if (!ch.extendedPeak) return;
+  private extendThrough(start: number, time: number): void {
+    // Both channels can only fail from the start of this hold. Their union lasts until the later expiry.
+    const general = this.extendChannel(this.general, start, time);
+    const red = this.doRed ? this.extendChannel(this.red, start, time) : 0;
+    this.failSeconds += Math.max(general, red);
+  }
+
+  private extendChannel(ch: Channel, start: number, time: number): number {
+    if (!ch.extendedPeak) return 0;
     let end = time;
     let failEnd = ch.extendedPeak.rate >= FAIL_TRANSITIONS ? time : start;
     while (ch.nextExpiry < this.frame) {
@@ -760,6 +767,7 @@ export class FlashAnalyzer {
     while (q.length && q[0].t <= cutoff) ch.extendedSum -= q.shift()!.dt;
     const overhang = Math.max(0, cutoff - (q[0].t - q[0].dt));
     this.track(ch, 'extended-flashing', ch.extendedSum - overhang >= EXTENDED_SECONDS - EPS, 'warn', end, ch.extendedPeak);
+    return failEnd - start;
   }
 
   private blockRect(bx: number, by: number): Rect {
@@ -824,7 +832,7 @@ export class FlashAnalyzer {
       : frames > 1 ? last - first + (last - first) / (frames - 1) : frames ? 1 / this.opts.fps : 0;
     const fps = knownEnd ? frames / duration : frames > 1 ? (frames - 1) / (last - first) : this.opts.fps;
     // The last picture is held too.
-    for (const ch of [this.general, this.red]) this.extendThrough(ch, last, first + duration);
+    this.extendThrough(last, first + duration);
     const reasons: Reason[] = [];
     const windows: WorstWindow[] = [];
     const describe = (s: Segment): string => {
@@ -1002,6 +1010,7 @@ export class FlashAnalyzer {
       wcag231: wcagFail ? 'fail' : 'pass',
       complete: !reasons.some((r) => COVERAGE_CODES.includes(r.code)),
       reasons,
+      failSeconds: round(this.failSeconds, 3),
       general: summary(this.general),
       red: summary(this.red),
       worstWindows: windows,

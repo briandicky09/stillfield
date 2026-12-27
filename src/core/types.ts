@@ -156,6 +156,8 @@ export interface Report {
    */
   complete: boolean;
   reasons: Reason[];
+  /** Seconds over either flash threshold, counting overlaps once. Older reports omit this total. */
+  failSeconds?: number;
   general: ChannelSummary;
   red: ChannelSummary;
   worstWindows: WorstWindow[];

@@ -385,7 +385,7 @@ function render(r: Result): void {
   const g = rep.general;
   const red = rep.red;
   const areaPct = Math.round(Math.max(g.maxAreaRatio, red.maxAreaRatio) * 100);
-  const failS = Math.max(g.failSeconds, red.failSeconds);
+  const failS = rep.failSeconds ?? Math.max(g.failSeconds, red.failSeconds);
   $('figures').innerHTML = [
     ['General flashes a second', rate(g.maxFlashesPerSecond, g.rateIsMinimum), ''],
     ['Red flashes a second', rate(red.maxFlashesPerSecond, red.rateIsMinimum), ''],

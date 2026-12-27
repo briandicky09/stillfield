@@ -2,15 +2,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import omggif from 'omggif';
-import { OUT } from './helpers.ts';
+import { OUT, runCli } from './helpers.ts';
 import { screen } from '../src/node/screen.ts';
 import type { FromWorker, ToWorker } from '../web/src/protocol.ts';
 
 const file = Object.assign(new EventTarget(), { files: [] as File[] });
 const cancel = new EventTarget();
+const figures = { innerHTML: '' };
+let worker: Worker;
 const errorText = { textContent: '' };
 const element = Object.assign(new EventTarget(), {
   querySelectorAll: () => [], setAttribute() {}, style: {},
@@ -32,6 +34,7 @@ Object.assign(globalThis, {
     body: element,
     getElementById: (id: string) => {
       if (id === 'file') return file;
+      if (id === 'figures') return figures;
       if (id === 'cancel') return cancel;
       if (id === 'error-text') return errorText;
       if (id === 'area') return { value: 'wcag' };
@@ -41,6 +44,7 @@ Object.assign(globalThis, {
     },
   }),
   Worker: class {
+    constructor() { worker = this as unknown as Worker; }
     postMessage(data: ToWorker) { scope.onmessage!({ data }); }
     terminate() {}
   },
@@ -169,4 +173,36 @@ test('the page counts GIF pictures and their final hold once, before and after f
       assert.deepEqual(report.timeline?.t, loops === 1 ? [0, 0.1] : [0, 0.1, 4, 4.1]);
     }
   }
+});
+
+test('Time over the rule includes both bursts in the GIF and agrees with the file report', async () => {
+  const bytes = new Uint8Array(16384);
+  const gif = new omggif.GifWriter(bytes, 160, 160, { palette: [0, 0xffffff, 0x7f7f7f, 0xff0000] });
+  for (const base of [0, 2]) {
+    for (let i = 0; i < 8; i++) {
+      gif.addFrame(0, 0, 160, 160, new Uint8Array(160 * 160).fill(base + i % 2), { delay: i === 7 ? 130 : 10 });
+    }
+  }
+  const data = bytes.slice(0, gif.end());
+  const path = join(OUT, 'two-bursts.gif');
+  writeFileSync(path, data);
+  const cli = runCli([path, '--json', '--timeline']);
+  assert.equal(cli.code, 1, cli.stderr);
+  const report = JSON.parse(cli.stdout);
+  file.files = [new File([data], 'two-bursts.gif')];
+  result = Promise.withResolvers();
+  file.dispatchEvent(new Event('change'));
+  const done = await result.promise;
+  assert.deepEqual(done.before.timeline, report.timeline);
+  assert.equal(done.before.general.failSeconds, 0.4);
+  assert.equal(done.before.red.failSeconds, 0.4);
+  // Exercise the page's report text without drawing the canvases.
+  Object.assign(element, {
+    tBodies: [element], clientWidth: 640,
+    getContext: () => new Proxy({}, { get: () => () => {} }),
+  });
+  worker.onmessage!({ data: { ...done, stills: [], snaps: [] } } as MessageEvent);
+  assert.match(figures.innerHTML, /Time over the rule<\/dt><dd>0\.8<small>s/);
+  assert.equal(report.failSeconds, 0.8);
+  assert.equal(done.before.failSeconds, report.failSeconds);
 });

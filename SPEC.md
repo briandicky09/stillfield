@@ -315,7 +315,8 @@ once).
 ## 9. Report schema (version 1)
 
 `Report` (see `src/core/types.ts`): `schema: "stillfield/report@1"`, `verdict`, `wcag231`, `complete`, `reasons[]` (code,
-level, message, start, end, peak), `general` and `red` summaries (max flashes per second, max area over the limit
+level, message, start, end, peak), `failSeconds` (time over either threshold, counting overlaps once),
+`general` and `red` summaries (max flashes per second, max area over the limit
 in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
 second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
