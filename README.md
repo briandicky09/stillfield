@@ -155,7 +155,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
 6. GIFs whose decoded pictures fit in 256 MiB are kept in memory. Larger GIFs are decoded picture by picture and the
-   compressed input is decoded again for each loop, so they use much less memory but can take longer.
+   compressed input is decoded again for each loop, so they usually need less memory but can take longer.
 
 ### Proof
 
