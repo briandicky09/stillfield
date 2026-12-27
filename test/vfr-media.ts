@@ -130,18 +130,19 @@ export function writeShortHoldClip(root: string, ext: 'webm' | 'mp4'): string {
   return file;
 }
 
-/** A real alternating 120 fps clip. Automated tests read its verdict only, never display it to a person. */
+/** Four one-frame flashes a second on even frames at 120 fps. Automated tests read verdicts only, never display them. */
 export function writeFastFlashClip(root: string, ext: 'webm' | 'mp4'): string {
   const width = 32;
   const height = 32;
-  const frames = 120;
+  const frames = 240;
   const raw = join(root, `fast-flash-${ext}.rgb`);
   const file = join(root, `fast-flash.${ext}`);
   const bytes = Buffer.alloc(width * height * 3 * frames);
   const frameBytes = width * height * 3;
-  for (let i = 0; i < frames; i += 2) bytes.fill(255, i * frameBytes, (i + 1) * frameBytes);
+  // At 60 fps the page aims at odd frames, which stay dark; reading every frame sees four flashes a second.
+  for (let i = 2; i < frames; i += 30) bytes.fill(255, i * frameBytes, (i + 1) * frameBytes);
   writeFileSync(raw, bytes);
-  const output = ext === 'webm' ? webmEncoder : ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '120', '-use_editlist', '0'];
+  const output = ext === 'webm' ? webmEncoder : ['-c:v', 'libx264', '-bf', '0', '-g', '1', '-pix_fmt', 'yuv420p', '-video_track_timescale', '120', '-use_editlist', '0'];
   encode(['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-r', '120', '-i', raw,
     '-frames:v', String(frames), '-fps_mode', 'passthrough', ...output, file]);
   return file;
