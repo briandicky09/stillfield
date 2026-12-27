@@ -262,12 +262,22 @@ export class FlashAnalyzer {
       sampled: options.sampled ?? true,
       media: options.media,
     };
+    // JavaScript callers can supply values outside the TypeScript unions. In particular,
+    // comparisons against a NaN threshold are always false and can turn a failure into a pass.
+    const { areaRule, fps, redBlackFloor, darkLimit } = this.opts;
+    if (!['rgba', 'rgb', 'luminance'].includes(format)) throw new Error('format must be rgba, rgb or luminance');
+    if (!['wcag', 'understanding', 'frame'].includes(areaRule)) throw new Error('areaRule must be wcag, understanding or frame');
+    if (!Number.isFinite(fps) || fps <= 0) throw new Error('fps must be a positive finite number');
+    if (!Number.isFinite(redBlackFloor) || redBlackFloor < 0) throw new Error('redBlackFloor must be finite and nonnegative');
+    // The HDR pass uses Infinity to include changes at every brightness.
+    if (typeof darkLimit !== 'number' || !(darkLimit >= 0)) throw new Error('darkLimit must be nonnegative');
+    this.areaLimit = options.areaLimit ?? areaLimitFor(areaRule, displayWidth, displayHeight);
+    if (!Number.isFinite(this.areaLimit) || this.areaLimit <= 0) throw new Error('areaLimit must be a positive finite number');
     this.gridW = Math.max(1, Math.ceil(displayWidth / CELL_CSS));
     this.gridH = Math.max(1, Math.ceil(displayHeight / CELL_CSS));
     this.cellCssW = displayWidth / this.gridW;
     this.cellCssH = displayHeight / this.gridH;
     this.cellArea = this.cellCssW * this.cellCssH;
-    this.areaLimit = options.areaLimit ?? areaLimitFor(this.opts.areaRule, displayWidth, displayHeight);
     this.nCells = this.gridW * this.gridH;
     this.resampler = new GridResampler(width, height, this.gridW, this.gridH, format);
     this.bW = Math.ceil(this.gridW / BLOCK_CELLS);

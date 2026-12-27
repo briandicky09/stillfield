@@ -30,3 +30,26 @@ test('retrying a rejected frame keeps the original timestamp and filter state', 
   assert.deepEqual(report.timeline?.t, [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]);
   assert.equal(report.verdict, 'fail');
 });
+
+test('invalid settings cannot silently disable flash detection', () => {
+  const base = { width: 1, height: 1, format: 'luminance', areaRule: 'frame' } as const;
+  const invalid = [
+    { areaLimit: NaN }, { areaLimit: Infinity }, { areaLimit: -1 }, { areaLimit: 0 },
+    { darkLimit: NaN }, { darkLimit: -1 },
+    { fps: -10 }, { fps: 0 }, { fps: Infinity }, { redBlackFloor: -1 }, { redBlackFloor: NaN },
+    { areaRule: 'frames' }, { format: 'grey' },
+  ];
+  for (const settings of invalid) {
+    const name = Object.keys(settings)[0];
+    assert.throws(() => {
+      // A JavaScript caller can pass an unknown rule or layout despite the TypeScript unions.
+      const a = new FlashAnalyzer({ ...base, ...settings } as typeof base);
+      for (let i = 0; i < 8; i++) a.push([i % 2]);
+      return a.finish();
+    }, new RegExp(name), `${name} should be rejected`);
+  }
+  assert.throws(() => new ReducedFlashFilter({ width: 1, height: 1, fps: -10 }), /fps/);
+  const a = new FlashAnalyzer({ ...base, redBlackFloor: 0 });
+  for (let i = 0; i < 8; i++) a.push([i % 2]);
+  assert.equal(a.finish().verdict, 'fail');
+});

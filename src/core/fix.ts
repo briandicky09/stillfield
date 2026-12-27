@@ -59,6 +59,7 @@ export class ReducedFlashFilter {
       format: o.format ?? 'rgb',
       displayWidth: o.displayWidth ?? o.width,
       displayHeight: o.displayHeight ?? o.height,
+      fps: this.fps,
       redBlackFloor: o.redBlackFloor,
       timeline: false,
     });
