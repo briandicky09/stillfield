@@ -93,3 +93,13 @@ export function writeVariableRateClip(root: string): string {
   writeFileSync(file, Buffer.concat([bytes.subarray(0, moovStart), newMoov, bytes.subarray(moovStart + moovSize)]));
   return file;
 }
+
+/** A steady gray 30 fps clip with one 133 ms hold and no shorter hold. */
+export function writeLongFreezeClip(root: string): string {
+  const file = join(root, 'freeze.mp4');
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=32x32:r=30',
+    '-vf', 'setpts=PTS+if(gte(N\\,4)\\,0.1/TB\\,0)', '-frames:v', '8', '-fps_mode', 'passthrough',
+    '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000', '-use_editlist', '0', file], { encoding: 'utf8' });
+  if (encoded.status !== 0) throw new Error(encoded.stderr);
+  return file;
+}

@@ -191,7 +191,8 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   directly). It checks up to 200 images and names the rest. It reads local images only for a local page and only
   from the folder of the page given. Page sampling can read half a flash high or low.
 - The web page reads the video's frame rate from the MP4 or WebM file and samples at that rate by seeking, up to
-  60 fps and 300 s; it warns when the rate is unknown or higher, the frame holds vary, or the video is longer.
+  60 fps and 300 s; it warns when the rate is unknown or higher, a frame hold is shorter than the sampling interval,
+  or the video is longer.
   The command line reads every frame with its own timestamps.
 - Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast
