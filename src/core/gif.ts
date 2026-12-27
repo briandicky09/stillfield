@@ -42,7 +42,19 @@ const MAX_GROWN_PIXELS = 1 << 27;
  * Decoded RGBA bytes of every picture in a GIF below which screening keeps the pictures instead of replaying the
  * compressed data. This is a fixed memory budget for the pictures themselves, not for the compressed input or analyzer.
  */
-export const GIF_FRAME_CACHE_BYTES = 64 * 1024 * 1024;
+export const GIF_FRAME_CACHE_BYTES = 256 * 1024 * 1024;
+
+/** Scratch tables and frame-sized buffers used while decoding one GIF pass. */
+export interface GifDecodeWorkspace {
+  canvas: Uint8Array;
+  scratch: {
+    prefix: Uint16Array;
+    suffix: Uint8Array;
+    stack: Uint8Array;
+  };
+  reused: Uint8Array | null;
+  saved: Uint8Array | null;
+}
 
 /**
  * Reads a GIF's structure once and decodes its pictures one at a time. `frames()` can be started again for another
@@ -110,6 +122,21 @@ export class GifDecoder {
     this.needsRestore = needsRestore;
   }
 
+  /** Allocates the buffers for one pass. A workspace may be reused only by passes that do not overlap. */
+  makeWorkspace(reuse: boolean): GifDecodeWorkspace {
+    const bytes = this.width * this.height * 4;
+    return {
+      canvas: new Uint8Array(bytes),
+      scratch: {
+        prefix: new Uint16Array(4096),
+        suffix: new Uint8Array(4096),
+        stack: new Uint8Array(4097),
+      },
+      reused: reuse ? new Uint8Array(bytes) : null,
+      saved: this.needsRestore ? new Uint8Array(bytes) : null,
+    };
+  }
+
   /**
    * Decodes one full pass through the pictures. The returned frames are flattened onto the background. They are
    * independent copies unless `reuse` is true; then the same buffer is rewritten for the next picture and the caller
@@ -117,24 +144,25 @@ export class GifDecoder {
    */
   *frames(
     state: GifDecodeState = { transparent: false, damagedFrames: 0 },
-    opts: { reuse?: boolean } = {},
+    opts: { reuse?: boolean; workspace?: GifDecodeWorkspace } = {},
   ): Generator<Uint8Array, void, undefined> {
     state.transparent = false;
     state.damagedFrames = 0;
     const [bg0, bg1, bg2] = this.background;
     const width = this.width;
     const height = this.height;
-    // Every buffer is local to this generator invocation, so overlapping passes never share decode state.
-    const canvas = new Uint8Array(width * height * 4);
+    // Without a caller supplied workspace every buffer is local to this generator invocation, so overlapping passes
+    // never share decode state. A workspace is only shared by callers that already know the passes do not overlap.
+    const canvas = opts.workspace?.canvas ?? new Uint8Array(width * height * 4);
     canvas.fill(0); // transparent black at the start of every pass
-    const scratch = {
+    const scratch = opts.workspace?.scratch ?? {
       prefix: new Uint16Array(4096),
       suffix: new Uint8Array(4096),
       stack: new Uint8Array(4097),
     };
-    const reused = opts.reuse ? new Uint8Array(width * height * 4) : null;
+    const reused = opts.reuse ? (opts.workspace?.reused ?? new Uint8Array(width * height * 4)) : null;
     // At most one disposal copy exists in a pass. Copying into it avoids a new allocation for every restored picture.
-    const saved = this.needsRestore ? new Uint8Array(width * height * 4) : null;
+    const saved = this.needsRestore ? (opts.workspace?.saved ?? new Uint8Array(width * height * 4)) : null;
     for (let i = 0; i < this.frameCount; i++) {
       const info = this.reader.frameInfo(i);
       if (!this.blocks.control[i]) {
@@ -192,6 +220,8 @@ export class GifPlayback {
   readonly cacheState: GifDecodeState | null;
   private readonly decoder: GifDecoder | null;
   private readonly cachedFrames: Uint8Array[] | null;
+  private replayWorkspace: GifDecodeWorkspace | null = null;
+  private replayWorkspaceBusy = false;
 
   constructor(decoder: GifDecoder, mode?: GifPlaybackMode) {
     this.width = decoder.width;
@@ -231,8 +261,19 @@ export class GifPlayback {
       state.transparent = this.cacheState!.transparent;
       state.damagedFrames = this.cacheState!.damagedFrames;
       yield* this.cachedFrames;
-    } else {
+    } else if (!opts.reuse || this.replayWorkspaceBusy) {
+      // Independent output pictures, and any pass overlapping one already underway, always get their own buffers.
       yield* this.decoder!.frames(state, opts);
+    } else {
+      // Screening passes are sequential, so they can share one workspace. The busy bit makes an overlapping pass
+      // allocate its own instead of corrupting the pass already underway.
+      this.replayWorkspaceBusy = true;
+      try {
+        this.replayWorkspace ??= this.decoder!.makeWorkspace(true);
+        yield* this.decoder!.frames(state, { ...opts, workspace: this.replayWorkspace });
+      } finally {
+        this.replayWorkspaceBusy = false;
+      }
     }
   }
 }

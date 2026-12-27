@@ -90,10 +90,22 @@ test('overlapping replay passes use independent buffers', () => {
   assert.equal(hashA.digest('hex'), hashB.digest('hex'));
 });
 
+test('sequential replay passes share one workspace', () => {
+  const bytes = makeGif(8, 8, [{ color: 1, delay: 10 }, { color: 0, delay: 10, disposal: 3 }]);
+  const playback = new GifPlayback(new GifDecoder(bytes), 'replay');
+  const firstPass = playback.frames({ transparent: false, damagedFrames: 0 }, { reuse: true });
+  const first = firstPass.next().value as Uint8Array;
+  while (!firstPass.next().done) {
+    // Finish the pass; only sequential passes may share the workspace.
+  }
+  const secondPass = playback.frames({ transparent: false, damagedFrames: 0 }, { reuse: true });
+  assert.strictEqual(secondPass.next().value, first);
+});
+
 test('the fixed byte budget chooses cache or replay once', () => {
   const small = new GifPlayback(new GifDecoder(makeGif(4, 4, [{ color: 0, delay: 5 }])));
   assert.equal(small.usesCache, true);
-  const large = makeGif(1024, 768, Array.from({ length: 40 }, (_, i) => ({ color: i % 2, delay: 10, rect: [0, 0, 1, 1] as [number, number, number, number] })));
+  const large = makeGif(1024, 1024, Array.from({ length: 65 }, (_, i) => ({ color: i % 2, delay: 10, rect: [0, 0, 1, 1] as [number, number, number, number] })));
   const replay = new GifPlayback(new GifDecoder(large));
   assert.equal(replay.usesCache, false);
 });

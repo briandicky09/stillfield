@@ -244,8 +244,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   `ANIMEXTS1.0`; a graphic control block holds for one image; disposal 4 is read as 3; an index that is not in the
   colour table is black; the picture is at least as large as its first frame, and a file that would need over 512 MB
   for that is refused). Node screening keeps the composited pictures when they fit the fixed
-  `GIF_FRAME_CACHE_BYTES` budget. Larger GIFs decode each picture when it is needed, and loops, `--fix` and the
-  second screen over black for a transparent GIF decode the compressed file again. This removes retention of the
+  `GIF_FRAME_CACHE_BYTES` budget (256 MiB of composited RGBA pictures). Larger GIFs decode each picture when it
+  is needed, and loops, `--fix` and the second screen over black for a transparent GIF decode the compressed file
+  again. This removes retention of the
   composited RGBA pictures for large files, not every length dependent allocation: compressed bytes, frame metadata
   and the analyzer's times and timelines still grow with input length. The 512 MB refusal covers only the grown
   first frame case; there is no general canvas dimension, compressed byte or frame count limit, so huge inputs can

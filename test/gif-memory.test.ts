@@ -10,7 +10,7 @@ import { OUT } from './helpers.ts';
 
 function solidGif(path: string, frames: number, disposal: number): void {
   const width = 1024;
-  const height = 768;
+  const height = 1024;
   const buf = new Uint8Array(1 << 20);
   const writer = new omggif.GifWriter(buf as unknown as number[], width, height, { loop: 0 });
   const black = new Array(width * height).fill(0);
@@ -32,13 +32,13 @@ test('screening a large GIF does not retain every decoded picture or disposal co
   const still = join(OUT, 'memory-still.gif');
   const flashing = join(OUT, 'memory-long.gif');
   solidGif(still, 1, 0);
-  solidGif(flashing, 40, 3);
+  solidGif(flashing, 65, 3);
   assert.equal(new GifPlayback(new GifDecoder(readFileSync(flashing))).usesCache, false);
   const before = screenInChild(still);
   const after = screenInChild(flashing);
-  assert.equal(after.frames, 80);
-  // 40 decoded 1024 x 768 RGBA pictures are 120 MiB, over the cache budget. Streaming them needs only a small
+  assert.equal(after.frames, 130);
+  // 65 decoded 1024 x 1024 RGBA pictures are 260 MiB, just over the cache budget. Streaming them needs only a small
   // number of picture-sized buffers, plus garbage awaiting collection. The still file measures the same process, picture size and analyzer state.
   // Compressed bytes, frame metadata and analyzer time arrays can still grow with the number of pictures.
-  assert.ok(after.maxRSS - before.maxRSS < 64 * 1024, `peak memory grew by ${after.maxRSS - before.maxRSS} KiB`);
+  assert.ok(after.maxRSS - before.maxRSS < 32 * 1024, `peak memory grew by ${after.maxRSS - before.maxRSS} KiB`);
 });
