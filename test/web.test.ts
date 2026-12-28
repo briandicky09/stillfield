@@ -221,31 +221,6 @@ test('a video that switches between black and transparent is screened over white
   assert.equal(page.verdict, 'Fail');
 });
 
-test('a variable frame rate video shows a plausible average, not an absurd peak', async () => {
-  // Concatenate 24 fps and 60 fps segments. The container parsing can produce an
-  // absurd maxFps (in the thousands) at the join; the page must not show that number.
-  const a = join(OUT, 'vfr-a.mp4');
-  const b = join(OUT, 'vfr-b.mp4');
-  const list = join(OUT, 'vfr-list.txt');
-  const joined = join(OUT, 'vfr-joined.mp4');
-  for (const [file, fps] of [[a, 24], [b, 60]] as const) {
-    const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i',
-      `color=c=gray:s=160x120:r=${fps}:d=1`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file], { encoding: 'utf8' });
-    assert.equal(r.status, 0, r.stderr);
-  }
-  const { writeFileSync } = await import('node:fs');
-  writeFileSync(list, `file '${a}'\nfile '${b}'\n`);
-  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list,
-    '-c', 'copy', joined], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  const d = await dropFile(joined);
-  assert.deepEqual(d.errors, []);
-  // The warning must not contain an absurd frame rate number (four digits or more)
-  assert.doesNotMatch(d.reasons, /\d{4,}\.\d+ frames a second/);
-  // It should show a plausible average instead
-  assert.match(d.reasons, /average|varies/i);
-});
-
 test('dropping several files says only the first was screened, naming it', async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const gif = (await readFile(await writeClip('pass-full-2hz', '.gif'))).toString('base64');

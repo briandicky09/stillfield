@@ -6,6 +6,7 @@ import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
 import { detectFrameRate } from './framerate.ts';
+import { ownRateText } from './messages.ts';
 import type { Reason } from '../../src/core/index.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -231,19 +232,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         message: `The video's frame rate could not be read from the file, so it was sampled at ${fps} fps by seeking; a video with more frames a second can hide flashing between the samples. ${cli}`,
       });
     } else if (rate.maxFps > fps * 1.001) {
-      // A maxFps far above the typical rate is a container artifact (concatenated segments, edit
-      // lists), not a real frame rate. Show the typical rate marked as an average instead of an
-      // absurd number, so the page and the command line say the same thing.
-      const plausible = rate.maxFps <= rate.fps * 8;
-      const own = !plausible
-        ? `${rate.fps.toFixed(2)} on average (the rate varies)`
-        : rate.maxFps > rate.fps * 1.001
-          ? `up to ${rate.maxFps.toFixed(2)}`
-          : rate.fps.toFixed(2);
       reasons.push({
         code: 'sample-rate',
         level: 'warn',
-        message: `The video has ${own} frames a second but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
+        message: `The video has ${ownRateText(rate)} but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
       });
     }
     if (!lengthKnown) {
