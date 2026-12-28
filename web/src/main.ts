@@ -252,9 +252,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     /** What to say about frames that were or may have been missed. Known only after the last seek. */
     const missedFrames = (): string | null => {
       const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
+      if (reader?.unchecked) return `This browser stopped saying which frame it shows, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
       if (rate && missed) {
         const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
-        return `${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
+        return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
       }
       // Without the browser's word for every frame, go by the frame rate.
       if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
@@ -294,6 +295,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, reasons });
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
+        let sent = 0;
         for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           let t = i / fps;
@@ -312,7 +314,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (signal.aborted) return;
             // The video can move on to another frame at any moment, so the time and the picture come from one object.
             const frame = found ? shownFrame(v) : null;
-            const upright = frame?.displayWidth === W && frame.displayHeight === H;
+            // Some versions give a rotated video unrotated frames. The size can also change in the middle of a video.
+            const upright = frame?.displayWidth === v.videoWidth && frame.displayHeight === v.videoHeight;
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
@@ -323,9 +326,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             right = !found || reader!.drawn(time);
           }
           // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
-          if (reader?.named && !(found && right) && i) continue;
+          if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
+          sent++;
         }
         const message = missedFrames();
         post(w, { type: 'end', endTime: lengthKnown ? total : undefined, sampled: message !== null, reasons: message ? [{ code: 'sample-rate', level: 'warn', message }] : [] });

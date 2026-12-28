@@ -4,8 +4,12 @@
 // asked for: `named` is then false, and the page cannot promise that it read every frame.
 import type { FrameTimes } from './framerate.ts';
 
-/** Most frames read in one video, and most seeks that try again: 300 s at 60 frames a second, and some room. */
+/** Most frames read in one video: 300 s at 60 frames a second, and some room. */
 const MAX_FRAMES = 20_000;
+/** Seeks that may be spent on trying again, on top of one for each frame. After that a frame gets one more try. */
+const SPARE = 200;
+/** So many answers in a row that name no frame mean that the browser has stopped naming them. */
+const MAX_UNNAMED = 5;
 /** Browsers and this file both round to a microsecond. */
 const SLACK = 3e-6;
 /** Frames this close together cannot be told apart. */
@@ -22,13 +26,16 @@ export interface Shot {
 
 export class FrameReader {
   named = true;
+  /** Frames not yet confirmed when the browser stopped naming them after it had done so, or 0. */
+  unchecked = 0;
+  private unnamed = 0;
   /** Added to a frame's time to get the time on the browser's clock. */
   private zero = 0;
   private wanted = -1;
   /** Frames that were drawn, or only asked for when the browser does not name them. */
   private readonly read = new Set<number>();
   private readonly seen = new Set<number>();
-  private spare = MAX_FRAMES;
+  private spare = SPARE;
   private readonly frames: FrameTimes;
   private readonly end: number;
   private readonly whole: boolean;
@@ -57,7 +64,7 @@ export class FrameReader {
     return lo;
   }
 
-  /** The frame with exactly this time. Any other time means that the browser does not name its frames. */
+  /** The frame with exactly this time, or -1. A browser that keeps giving other times does not name its frames. */
   private name(time: number | null): number {
     if (time !== null) {
       const frame = this.frameAt(time + SLACK);
@@ -66,7 +73,13 @@ export class FrameReader {
         return frame;
       }
     }
-    this.named = false;
+    this.unnamed++;
+    // One confirmed frame proves nothing, because Firefox gives every frame the time of the first.
+    if (this.named && this.read.size < 2) this.named = false;
+    else if (this.named && this.unnamed >= MAX_UNNAMED) {
+      this.named = false;
+      this.unchecked = this.unread().missed;
+    }
     return -1;
   }
 
@@ -86,6 +99,7 @@ export class FrameReader {
       if (this.start(from) > SLACK && this.name(await this.seek(middle(from))) !== from) return false;
       if (to - from > 2) await this.show(middle(from + 1), from + 1);
       this.read.clear();
+      this.wanted = -1;
     }
     return this.named || (Math.abs(this.start(from)) <= SLACK && from === 0 && to === at.length);
   }
@@ -102,6 +116,7 @@ export class FrameReader {
       if (shots.length === MAX_FRAMES) return null;
       shots.push({ t: Math.max(0, t), target: Math.max(0, (t + Math.min(next, this.end)) / 2), frame });
     }
+    this.spare = SPARE + shots.length;
     return shots;
   }
 
@@ -117,6 +132,7 @@ export class FrameReader {
     const last = this.frames.to - 1;
     const t = this.start(last);
     if (this.whole && last > shots[count - 1].frame && t <= this.end) shots.push({ t, target: (t + this.end) / 2, frame: last });
+    this.spare = SPARE + shots.length;
     return shots;
   }
 
@@ -125,30 +141,37 @@ export class FrameReader {
    * it did, and `drawn` must then confirm the picture.
    */
   async show(target: number, frame: number): Promise<boolean> {
+    if (frame === this.wanted) this.spare--;
     this.wanted = frame;
     // Now and then a browser reports the seek done while the frame before it is still up, which can mislead one search.
-    for (let round = 0; this.named && round < 3; round++) {
-      const time = await this.seek(target);
-      if (await this.search(target, frame, this.name(time))) return true;
+    for (let round = 0; this.named && round < 2; round++) {
+      if (round) this.spare--;
+      if (await this.search(target, frame, this.name(await this.seek(target)))) return true;
       // A browser that gives every frame the same time does not name them.
       if (this.seen.size < 2) this.named = false;
     }
-    if (!this.named) this.read.add(frame);
-    await this.seek(target);
+    if (!this.named) {
+      this.read.add(frame);
+      await this.seek(target);
+    }
     return false;
   }
 
   /** Seeks around a target, where `shown` was on screen, until the frame is up. */
   private async search(target: number, frame: number, shown: number): Promise<boolean> {
+    const start = this.start(frame);
     let time = target;
     let lo = frame ? Math.min(target, this.start(frame - 1)) : 0;
     let hi = Infinity;
-    let step = Math.max(1e-4, (target - this.start(frame)) / 2);
-    while (this.named && shown !== frame) {
+    let step = Math.max(1e-4, (target - start) / 2);
+    // Frames can be reached from a stretch about as long as the time since the frame before.
+    const enough = Math.max(SLACK, Math.min(target - start, frame ? start - this.start(frame - 1) : Infinity) / 8);
+    while (shown !== frame) {
+      if (shown < 0 || this.spare <= 0) return false;
       if (shown < frame) lo = time;
       else hi = time;
       const next = hi === Infinity ? Math.min(lo + step, this.end) : (lo + hi) / 2;
-      if (hi - lo < SLACK || next === time || !this.spare) return false;
+      if (hi - lo < enough || next === time) return false;
       time = next;
       step *= 2;
       this.spare--;
@@ -159,7 +182,8 @@ export class FrameReader {
 
   /** Counts the frame as read when the picture that was drawn has its time. */
   drawn(time: number | null): boolean {
-    if (this.name(time) !== this.wanted && this.named) return false;
+    if (this.name(time) === this.wanted) this.unnamed = 0;
+    else if (this.named) return false;
     this.read.add(this.wanted);
     return true;
   }

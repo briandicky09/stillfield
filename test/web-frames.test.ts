@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { base, browser } from './web-page.ts';
-import { writeNumberedClip } from './vfr-media.ts';
+import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
 
 async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string }> {
   const page = await browser.newPage();
@@ -94,6 +94,43 @@ for (const [label, pts, clock, output, time] of HARD) {
     else assert.doesNotMatch(r.reasons, /not read|its frame rate/);
   });
 }
+
+const vp8 = ['-c:v', 'libvpx', '-b:v', '400k', '-deadline', 'realtime', '-cpu-used', '8', '-auto-alt-ref', '0', '-pix_fmt', 'yuv420p'];
+for (const [label, codec] of [['VP8', vp8], ['VP9', vp9]] as const) {
+  test(`every frame is read when the picture size changes in the middle: ${label}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const r = await read(writeResizedClip(root, [...codec]));
+    assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
+    r.times.forEach((at, i) => assert.ok(Math.abs(at - i * 0.04) < 0.003, `frame ${i} at ${at}`));
+    assert.doesNotMatch(r.reasons, /not read|could not be checked|its frame rate/);
+  });
+}
+
+test('a browser that stops naming its frames in the middle always gets a warning', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, plain(1000));
+  // From 0.8 s on, no frame can be had from the video.
+  const r = await read(file, `
+    const Frame = VideoFrame;
+    window.VideoFrame = function (v) {
+      if (v.currentTime > 0.8) throw new Error('no frame');
+      return new Frame(v);
+    };
+  `);
+  assert.match(r.reasons, /4\d of the video's 60 frames could not be checked/);
+  assert.ok(r.numbers.length >= 57, `${r.numbers.length} pictures`);
+});
+
+test('every frame of a turned video is read', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const r = await read(writeTurnedClip(join(root, 'turned.mp4'), writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, plain(1000))));
+  assert.match(r.notes, /64 x 256/);
+  assert.deepEqual(r.times.map((at) => Math.round(at * 1000)), Array.from({ length: 60 }, (_, i) => i * 40));
+  assert.doesNotMatch(r.reasons, /not read|could not be checked|its frame rate/);
+});
 
 test('a frame the browser never shows is counted in a warning', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));

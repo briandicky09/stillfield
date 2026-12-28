@@ -148,20 +148,37 @@ export function writeFastFlashClip(root: string, ext: 'webm' | 'mp4'): string {
   return file;
 }
 
-const NUMBER_WIDTH = 256;
-const NUMBER_HEIGHT = 64;
-
-/** Pictures that each carry their own number, as 16 dark or light columns. `pts` is an ffmpeg expression in 1/`clock` s. */
-export function writeNumberedClip(file: string, frames: number, pts: string, clock: number, output: string[]): string {
+/**
+ * Pictures that each carry their own number, as 16 dark or light columns. `pts` is an ffmpeg expression in 1/`clock` s.
+ * `size` 2 makes them twice as wide and high as 256 x 64, and `first` is the number of the first one.
+ */
+export function writeNumberedClip(file: string, frames: number, pts: string, clock: number, output: string[], size = 1, first = 0): string {
   const raw = `${file}.gray`;
-  const pictures = Buffer.alloc(NUMBER_WIDTH * NUMBER_HEIGHT * frames);
+  const width = 256 * size, height = 64 * size;
+  const pictures = Buffer.alloc(width * height * frames);
   for (let i = 0; i < frames; i++) {
-    const row = Buffer.alloc(NUMBER_WIDTH);
-    for (let x = 0; x < NUMBER_WIDTH; x++) row[x] = (i >> (15 - (x >> 4))) & 1 ? 200 : 40;
-    for (let y = 0; y < NUMBER_HEIGHT; y++) row.copy(pictures, (i * NUMBER_HEIGHT + y) * NUMBER_WIDTH);
+    const row = Buffer.alloc(width);
+    for (let x = 0; x < width; x++) row[x] = ((first + i) >> (15 - Math.floor((x * 16) / width))) & 1 ? 200 : 40;
+    for (let y = 0; y < height; y++) row.copy(pictures, (i * height + y) * width);
   }
   writeFileSync(raw, pictures);
-  encode(['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${NUMBER_WIDTH}x${NUMBER_HEIGHT}`, '-r', '1000', '-i', raw,
+  encode(['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${width}x${height}`, '-r', '1000', '-i', raw,
     '-vf', `settb=1/${clock},setpts='${pts}'`, '-fps_mode', 'passthrough', '-enc_time_base', `1:${clock}`, ...output, file]);
+  return file;
+}
+
+/** 60 numbered pictures of 40 ms. From the 31st on they are twice as wide and high. */
+export function writeResizedClip(root: string, output: string[]): string {
+  const file = join(root, 'resized.webm');
+  const parts = [0, 1].map((i) => writeNumberedClip(join(root, `part${i}.webm`), 30, 'N*40', 1000, output, i + 1, i * 30));
+  const list = join(root, 'parts.txt');
+  writeFileSync(list, parts.map((part) => `file '${part}'\nduration 1.2\n`).join(''));
+  encode(['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', file]);
+  return file;
+}
+
+/** The same video with a note to show it turned by 90 degrees. */
+export function writeTurnedClip(file: string, source: string): string {
+  encode(['-v', 'error', '-y', '-display_rotation', '90', '-i', source, '-c', 'copy', file]);
   return file;
 }

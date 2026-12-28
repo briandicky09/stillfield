@@ -290,10 +290,13 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   the frame before the one asked for, above all when the frame rate varies. Chromium names the frame on screen
   (`VideoFrame.timestamp`): the page seeks again until it is the right one, and a `sample-rate` warning counts the
   frames that never came up, share their time with another, or fell between the samples of a rate chosen by hand.
-  A frame that never came up is left out, so the one before it is held. Firefox and WebKit do not name frames reliably.
-  There, and for a trimmed file, the page goes by the frame rate, as it does when it samples at an even rate of up to
+  A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
+  for each frame; from then on a frame gets one more try. When a browser stops naming frames after it named at least two,
+  a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page
+  counts only the frames it never asked for. There, and for a trimmed file, it otherwise goes by the frame rate, as it does when it samples at an even rate of up to
   60 fps because the times are missing, damaged or too many, or because the browser does not say how it places a file that
-  starts late or is trimmed: it warns when the fastest rate is higher than the typical one or than 60 fps. The typical rate is the median in MP4 and MOV and
+  starts late or is trimmed: it warns when the
+  fastest rate is higher than the typical one, than 60 fps, or than a rate chosen by hand, or when the file gives times but no rate. The typical rate is the median in MP4 and MOV and
   DefaultDuration in WebM and Matroska. The fastest rate is the shortest frame duration held for 3 frames in a row, or by 3 frames
   within one second when they are much shorter than the typical frame, so a short burst of fast frames counts, and so
   do short flashes between long frames. In WebM and Matroska it is read from the times of the frames, because

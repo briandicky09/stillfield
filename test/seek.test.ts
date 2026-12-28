@@ -11,7 +11,7 @@ const us = (t: number) => Math.round(t * 1e6) / 1e6;
 const due = (at: Float64Array, time: number) => Math.max(0, at.findLastIndex((t) => t <= time + 1e-9));
 
 /** Reads a whole video and returns the frames drawn at each step. */
-async function readAll(at: Float64Array, end: number, shown: (time: number) => number, name: (frame: number, time: number) => number | null, from = 0, to = at.length) {
+async function readAll(at: Float64Array, end: number, shown: (time: number) => number, name: (frame: number, time: number) => number | null, from = 0, to = at.length, picture = name) {
   let frame = 0, now = 0, seeks = 0;
   const seek: Seek = async (time) => {
     assert.ok(time >= 0 && time <= end, `sought ${time}`);
@@ -24,7 +24,9 @@ async function readAll(at: Float64Array, end: number, shown: (time: number) => n
   await reader.begin();
   const drawn: number[] = [];
   for (const shot of reader.everyFrame(0.04)!) {
-    if (await reader.show(shot.target, shot.frame)) reader.drawn(name(frame, now));
+    // As the page does: when the picture that was drawn is not the one, it tries again.
+    let tries = 5;
+    while (tries-- && (await reader.show(shot.target, shot.frame)) && !reader.drawn(picture(frame, now)));
     drawn.push(frame);
   }
   return { reader, drawn, seeks };
@@ -130,4 +132,32 @@ test('a picture that changed before it was drawn is not counted', async () => {
   assert.equal(await reader.show(5.5 / 30, 5), true);
   assert.equal(reader.drawn(us(at[due(at, now)])), true);
   assert.equal(reader.unread().missed, 29);
+});
+
+test('frames after the browser stops naming them are never taken for read', async () => {
+  const at = varied;
+  const end = at[47] + 0.09;
+  // The time is still right, but from frame 8 on the picture cannot be had.
+  const lost = await readAll(at, end, (t) => due(at, t), (f) => us(at[f]), 0, 48, (f) => (f < 8 ? us(at[f]) : null));
+  assert.equal(lost.reader.named, false);
+  assert.equal(lost.reader.complete, false);
+  assert.equal(lost.reader.unchecked, 40);
+  // From frame 8 on the browser answers with the time asked for.
+  const other = await readAll(at, end, (t) => due(at, t), (f, t) => (f < 8 ? us(at[f]) : t));
+  assert.equal(other.reader.named, false);
+  assert.equal(other.reader.unchecked, 40);
+});
+
+test('one frame with a time that is not in the file is counted, and the others are still checked', async () => {
+  const at = steady(30, 60);
+  const r = await readAll(at, 2, (t) => due(at, t), (f) => us(at[f]) + (f === 20 ? 0.001 : 0));
+  assert.equal(r.reader.named, true);
+  assert.deepEqual(r.reader.unread(), { count: 60, missed: 1 });
+});
+
+test('trying again comes to an end when many frames cannot be reached', async () => {
+  const at = steady(60, 18_000);
+  const r = await readAll(at, 300, (t) => Math.min(17_999, Math.floor(t * 60 + 1e-6)) & ~1, (f) => us(at[f]));
+  assert.equal(r.reader.unread().missed, 9000);
+  assert.ok(r.seeks < 2.6 * 18_000, `${r.seeks} seeks`);
 });
