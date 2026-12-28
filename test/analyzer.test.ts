@@ -315,6 +315,16 @@ test('a coverage reason from the source makes the report incomplete and at least
   assert.equal(b.finish().verdict, 'fail');
 });
 
+test('a coverage warning stops a native rate note claiming every frame was screened', () => {
+  const a = new FlashAnalyzer({ width: 64, height: 64, format: 'rgb', displayWidth: 1024, displayHeight: 768, fps: 10, sampled: false });
+  for (const f of greys(new Array(30).fill(128), 10)) a.push(f.data, f.t);
+  a.addReason({ code: 'incomplete', level: 'warn', message: 'Only the first 2 s of 30 s were screened.' });
+  const r = a.finish();
+  assert.equal(r.complete, false);
+  assert.ok(r.reasons.some((x) => x.code === 'incomplete'));
+  assert.ok(!r.reasons.some((x) => x.message.includes('every frame was screened')));
+});
+
 test('an earlier red shade cannot mask later red flashes at nearly constant luminance', () => {
   const initial = [255, 0, 120];
   const orange = [220, 110, 0];

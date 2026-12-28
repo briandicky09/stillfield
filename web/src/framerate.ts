@@ -8,6 +8,9 @@ export interface FrameRate {
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
   maxFps: number;
   container: 'mp4' | 'webm';
+  /** H.273 color metadata, when the container names it. */
+  primaries?: string;
+  transfer?: string;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -18,7 +21,19 @@ async function bytes(blob: Blob, start: number, end: number): Promise<Uint8Array
 
 const u32 = (b: Uint8Array, o: number) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
 const u64 = (b: Uint8Array, o: number) => u32(b, o) * 2 ** 32 + u32(b, o + 4);
+const u16 = (b: Uint8Array, o: number) => (b[o] << 8) | b[o + 1];
 const fourcc = (b: Uint8Array, o: number) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+
+interface ColorInfo {
+  primaries?: string;
+  transfer?: string;
+}
+
+function colorInfo(primaries: number, transfer: number): ColorInfo {
+  const p = ({ 9: 'bt2020', 12: 'smpte432' } as Record<number, string>)[primaries];
+  const t = ({ 16: 'smpte2084', 18: 'arib-std-b67' } as Record<number, string>)[transfer];
+  return { ...(p ? { primaries: p } : {}), ...(t ? { transfer: t } : {}) };
+}
 
 interface Box {
   type: string;
@@ -46,6 +61,22 @@ function boxes(b: Uint8Array, from: number, to: number): Box[] {
 }
 
 const child = (b: Uint8Array, box: Box, type: string) => boxes(b, box.start, box.end).find((x) => x.type === type);
+
+/** Color metadata in the first visual sample description of an MP4 sample table. */
+function mp4Color(moov: Uint8Array, stbl: Box): ColorInfo {
+  const stsd = child(moov, stbl, 'stsd');
+  if (!stsd) return {};
+  for (const entry of boxes(moov, stsd.start + 8, stsd.end)) {
+    // A visual sample entry holds 78 bytes of fields before its child boxes.
+    for (const box of boxes(moov, entry.start + 78, entry.end)) {
+      if (box.type !== 'colr' || box.end - box.start < 8) continue;
+      const kind = fourcc(moov, box.start);
+      if (kind !== 'nclx' && kind !== 'nclc') continue;
+      return colorInfo(u16(moov, box.start + 4), u16(moov, box.start + 6));
+    }
+  }
+  return {};
+}
 
 /** Typical and fastest frame duration, in ticks, of frames in the order they are shown (`second` ticks to a second). */
 function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number } {
@@ -199,7 +230,7 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     if (!shown?.length) return null;
     const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
-    return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
+    return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4', ...mp4Color(moov, stbl!) };
   }
   return null;
 }
@@ -227,6 +258,35 @@ const TRACK_ENTRY = 0xae;
 const TRACK_TYPE = 0x83;
 const DEFAULT_DURATION = 0x23e383;
 const CLUSTER = 0x1f43b675;
+const VIDEO = 0xe0;
+const COLOUR = 0x55b0;
+const TRANSFER = 0x55ba;
+const PRIMARIES = 0x55bb;
+
+/** Color metadata in a WebM track entry. */
+function webmColor(b: Uint8Array, from: number, to: number): ColorInfo {
+  let primaries = 0;
+  let transfer = 0;
+  const walk = (start: number, end: number): void => {
+    let p = start;
+    while (p < end) {
+      const id = vint(b, p, true);
+      const size = id && vint(b, p + id.len, false);
+      if (!id || !size) return;
+      const payload = p + id.len + size.len;
+      const next = size.unknown ? end : Math.min(end, payload + size.value);
+      let value = 0;
+      for (let i = 0; i < size.value && i < 8; i++) value = value * 256 + b[payload + i];
+      if (id.value === PRIMARIES) primaries = value;
+      else if (id.value === TRANSFER) transfer = value;
+      if (id.value === VIDEO || id.value === COLOUR) walk(payload, next);
+      if (size.unknown) return;
+      p = next;
+    }
+  };
+  walk(from, to);
+  return colorInfo(primaries, transfer);
+}
 
 export function webmRate(b: Uint8Array): FrameRate | null {
   const walk = (from: number, to: number): FrameRate | null | 'stop' => {
@@ -243,6 +303,7 @@ export function webmRate(b: Uint8Array): FrameRate | null {
         const r = walk(start, end);
         if (r) return r;
       } else if (id.value === TRACK_ENTRY) {
+        const color = webmColor(b, start, end);
         let type = 0;
         let dur = 0;
         let q = start;
@@ -257,7 +318,7 @@ export function webmRate(b: Uint8Array): FrameRate | null {
           if (cid.value === DEFAULT_DURATION) dur = v;
           q = cstart + cs.value;
         }
-        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, container: 'webm' } : 'stop';
+        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, container: 'webm', ...color } : 'stop';
       }
       if (size.unknown) return 'stop';
       p = end;
@@ -357,6 +418,199 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
       p += size;
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- cut short check
+
+/** What a file's own metadata proves about its end, for the page's wording. */
+export type CutShort = 'cut' | 'maybe' | 'whole' | null;
+
+/** Codecs of old QuickTime sound whose sample tables count uncompressed samples, unless the description says otherwise. */
+const OLD_QUICKTIME_SOUND = new Set(['MAC3', 'MAC6', 'ima4', 'agsm', 'QDMC', 'QDM2', 'Qclp']);
+
+/**
+ * True when a sound description's table sizes are sizes in bytes. Old compressed QuickTime sound counts one
+ * "byte" for every uncompressed sample instead, far more than the file holds, unless compression ID -2 says
+ * that the tables were redefined to whole compressed frames.
+ */
+function soundSizesAreBytes(moov: Uint8Array, entry: Box, uniform: number): boolean {
+  if (entry.end - entry.start < 28) return false;
+  if (u16(moov, entry.start + 20) === 0xfffe) return true;
+  const oneByte = u16(moov, entry.start + 16) === 1 && (u16(moov, entry.start + 18) === 8 || entry.type === 'ulaw' || entry.type === 'alaw');
+  return !(uniform === 1 && !oneByte) && !OLD_QUICKTIME_SOUND.has(entry.type) && !entry.type.startsWith('ms');
+}
+
+/**
+ * True when every sample description this track uses keeps its samples in this file, with sizes in bytes. A
+ * reference into another file, one that cannot be resolved, or sizes in another unit prove neither a cut nor
+ * a whole file. A track without any dref box counts as local.
+ */
+function readableHere(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box, sound: boolean, uniform: number): boolean {
+  const dinf = child(moov, minf, 'dinf');
+  const dref = dinf && child(moov, dinf, 'dref');
+  const stsd = child(moov, stbl, 'stsd');
+  if (!stsd || stsd.end - stsd.start < 8 || (dref && dref.end - dref.start < 8)) return false;
+  const refs = dref ? boxes(moov, dref.start + 8, dref.end) : [];
+  const descriptions = boxes(moov, stsd.start + 8, stsd.end);
+  const used = new Set<number>();
+  const scCount = u32(moov, stsc.start + 4);
+  for (let i = 0; i < scCount && stsc.start + 20 + i * 12 <= stsc.end; i++) used.add(u32(moov, stsc.start + 16 + i * 12));
+  for (const index of used) {
+    const entry = descriptions[index - 1];
+    if (!entry || entry.end - entry.start < 8) return false;
+    if (dref) {
+      const ref = refs[u16(moov, entry.start + 6) - 1];
+      // The self-reference flag names data inside this file. QuickTime writers set it on an alis entry, not only on url.
+      if (!ref || ref.end - ref.start < 4 || !(u32(moov, ref.start) & 1)) return false;
+    }
+    if (sound && !soundSizesAreBytes(moov, entry, uniform)) return false;
+  }
+  return true;
+}
+
+/**
+ * The largest file byte the sample tables reference, over every track whose tables were read and whose data
+ * references are self-contained, or null when no track could be read. `unknown` marks a video or audio track
+ * that could not be verified (unreadable tables, sizes that are not bytes, or data that is not known to be in
+ * this file): it can prove neither a cut nor a whole file. A fragmented file keeps its samples in the fragments, and a damaged table is not guessed at.
+ */
+function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | null {
+  const top = { type: 'moov', start: 0, end: moov.length };
+  let maxEnd = 0;
+  let any = false;
+  let unknown = false;
+  let total = 0;
+  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+    const mdia = child(moov, trak, 'mdia');
+    const hdlr = mdia && child(moov, mdia, 'hdlr');
+    const kind = hdlr && hdlr.end - hdlr.start >= 12 ? fourcc(moov, hdlr.start + 8) : '';
+    const av = kind === 'vide' || kind === 'soun';
+    const minf = mdia && child(moov, mdia, 'minf');
+    const stbl = minf && child(moov, minf, 'stbl');
+    // A video or audio track without readable tables cannot be verified; a track of another kind changes nothing.
+    if (!stbl) {
+      if (av) unknown = true;
+      continue;
+    }
+    const stco = child(moov, stbl, 'stco');
+    const co64 = child(moov, stbl, 'co64');
+    const stsc = child(moov, stbl, 'stsc');
+    const stsz = child(moov, stbl, 'stsz');
+    const stz2 = stsz ? undefined : child(moov, stbl, 'stz2');
+    if ((!stco && !co64) || !stsc || (!stsz && !stz2)) {
+      if (av) unknown = true;
+      continue;
+    }
+    const wide = !stco;
+    const offsets = (wide ? co64 : stco)!;
+    const chunkCount = u32(moov, offsets.start + 4);
+    let sampleCount: number;
+    if (stsz) sampleCount = u32(moov, stsz.start + 8);
+    else {
+      if (stz2!.end - stz2!.start < 12) return null;
+      sampleCount = u32(moov, stz2!.start + 8);
+    }
+    if (!chunkCount && !sampleCount) continue; // an empty track
+    const uniform = stsz ? u32(moov, stsz.start + 4) : 0;
+    if (!chunkCount || !sampleCount || !readableHere(moov, minf!, stbl, stsc, kind === 'soun', uniform)) {
+      if (av) unknown = true;
+      continue;
+    }
+    total += sampleCount;
+    if (total > 4_000_000) return null; // too many to sum here; the box walk still runs
+    const entrySize = wide ? 8 : 4;
+    if (offsets.start + 8 + chunkCount * entrySize > offsets.end) return null;
+    // Cumulative sample sizes, so a chunk's bytes are one subtraction.
+    const cum = new Float64Array(sampleCount + 1);
+    if (uniform) {
+      for (let i = 1; i <= sampleCount; i++) cum[i] = i * uniform;
+    } else if (stsz) {
+      if (stsz.start + 12 + sampleCount * 4 > stsz.end) return null;
+      for (let i = 0; i < sampleCount; i++) cum[i + 1] = cum[i] + u32(moov, stsz.start + 12 + i * 4);
+    } else {
+      // stz2 holds the same sizes compactly, at 4, 8 or 16 bits each.
+      const field = moov[stz2!.start + 7];
+      if (field !== 4 && field !== 8 && field !== 16) return null;
+      if (stz2!.start + 12 + Math.ceil((sampleCount * field) / 8) > stz2!.end) return null;
+      for (let i = 0; i < sampleCount; i++) {
+        const at = stz2!.start + 12 + ((i * field) >> 3);
+        const size = field === 16 ? u16(moov, at) : field === 8 ? moov[at] : (moov[at] >> (i % 2 ? 0 : 4)) & 0xf;
+        cum[i + 1] = cum[i] + size;
+      }
+    }
+    const scCount = u32(moov, stsc.start + 4);
+    if (!scCount || stsc.start + 8 + scCount * 12 > stsc.end) return null;
+    let sc = 0;
+    let sample = 0;
+    for (let c = 1; c <= chunkCount; c++) {
+      while (sc + 1 < scCount && u32(moov, stsc.start + 8 + (sc + 1) * 12) <= c) sc++;
+      const perChunk = u32(moov, stsc.start + 8 + sc * 12 + 4);
+      if (!perChunk) return null;
+      const at = wide ? u64(moov, offsets.start + 8 + (c - 1) * 8) : u32(moov, offsets.start + 8 + (c - 1) * 4);
+      const next = Math.min(sample + perChunk, sampleCount);
+      const size = cum[next] - cum[sample];
+      sample = next;
+      // A zero-byte sample references no data, so its chunk offset proves nothing.
+      if (!size) continue;
+      const end = at + size;
+      if (end > maxEnd) maxEnd = end;
+      any = true;
+    }
+    if (sample < sampleCount) return null; // the tables disagree about how many samples there are
+  }
+  return any ? { end: maxEnd, unknown } : null;
+}
+
+/**
+ * What an MP4 or MOV file proves about its own end, independent of the frame rate, so fragmented files and
+ * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
+ * the end of the file; 'whole' when they show every referenced byte inside it and no track was left unverified,
+ * so data a camera appended behind the video counts for nothing whatever it looks like; 'maybe' when no sample
+ * table could be read but a top level box declares bytes past the end; null when the file is not MP4 or MOV
+ * (WebM and Matroska are never walked) or nothing declares missing bytes. A recording stopped at a clean box
+ * border is not provably cut and is never called it.
+ */
+export async function mp4CutShort(blob: Blob): Promise<CutShort> {
+  try {
+    const head = await bytes(blob, 0, 16);
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return null;
+    if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
+    let p = 0;
+    let overflow = false;
+    while (p + 8 <= blob.size) {
+      const h = await bytes(blob, p, p + 16);
+      let size = u32(h, 0);
+      const type = fourcc(h, 4);
+      let head2 = 8;
+      if (size === 1) {
+        size = u64(h, 8);
+        head2 = 16;
+      } else if (size === 0) size = blob.size - p;
+      if (size < head2) break;
+      if (p + size > blob.size) {
+        overflow = true;
+        break;
+      }
+      if (type === 'moov') {
+        if (size > MAX_MOOV) break;
+        const moov = await bytes(blob, p + head2, p + size);
+        // A movie-extends box marks a fragmented file: its sample tables describe only the initial samples.
+        if (!child(moov, { type: 'moov', start: 0, end: moov.length }, 'mvex')) {
+          const res = sampleMediaEnd(moov);
+          if (res) {
+            // Only verified self-contained tables prove a cut; an unverified track forbids 'whole', and the
+            // box walk below still answers 'maybe' when a box declares bytes past the end.
+            if (res.end > blob.size) return 'cut';
+            if (!res.unknown) return 'whole';
+          }
+        }
+      }
+      p += size;
+    }
+    return overflow ? 'maybe' : null;
   } catch {
     return null;
   }
