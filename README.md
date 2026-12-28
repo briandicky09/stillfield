@@ -99,7 +99,11 @@ jobs:
 
 Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
-simulated `GITHUB_*` variables (`test/action.test.ts`); it has not yet been run on GitHub's hosted runners.
+simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
+
+Use the `pull_request` event as above. `pull_request_target` works too, but there ffmpeg reads media from a fork in a
+job that holds your repository's token and can reach its secrets. Treat that media as untrusted: give the job only
+`permissions: contents: read`, pass it no secrets, and do not run it on your own machines.
 
 ### MCP server for coding agents
 
