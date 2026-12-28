@@ -82,7 +82,7 @@ export class FrameReader {
   private fail(): void {
     if (!this.named || ++this.failed < MAX_FAILED) return;
     this.named = false;
-    if (this.read.size >= 2) this.unchecked = this.unread().missed;
+    if (this.seen.size >= 2) this.unchecked = this.unread().missed;
   }
 
   /**

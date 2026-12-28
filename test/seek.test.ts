@@ -166,6 +166,12 @@ test('when no frame can be found any more, the others are asked for without a ch
   assert.ok(r.seeks < 200, `${r.seeks} seeks`);
 });
 
+test('a browser that shows only two frames of the video gets a warning', async () => {
+  const at = steady(30, 90);
+  const r = await readAll(at, 3, (t) => (t < 1 ? 0 : 60), (f) => us(at[f]));
+  assert.ok(r.reader.unchecked >= 88, `${r.reader.unchecked}`);
+});
+
 test('trying again comes to an end when many frames cannot be reached', async () => {
   const at = steady(60, 18_000);
   const r = await readAll(at, 300, (t) => Math.min(17_999, Math.floor(t * 60 + 1e-6)) & ~1, (f) => us(at[f]));
