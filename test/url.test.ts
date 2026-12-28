@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { OUT, writeClip } from './helpers.ts';
 import { css, msgs, page, run, short, stillPng } from './url-page.ts';
 
@@ -38,8 +38,8 @@ test('setInterval flashing a 100 x 100 CSS px box is measured at 10,000 CSS px a
 });
 
 test('a playing <video> is stepped by seeking', async () => {
-  const clip = await writeClip('fail-full-4hz', '.mp4');
-  const f = page('video', `<video src="${clip.split('/').pop()}" muted autoplay loop playsinline style="position:fixed;inset:0;width:100%;height:100%;object-fit:fill"></video>`);
+  const clip = basename(await writeClip('fail-full-4hz', '.mp4'));
+  const f = page('video', `<video src="${clip}" muted autoplay loop playsinline style="position:fixed;inset:0;width:100%;height:100%;object-fit:fill"></video>`);
   const r = run(f);
   assert.equal(r.wcag231, 'fail');
   // a video in a page is sampled at the capture rate, which is said as a warning
@@ -55,7 +55,7 @@ test('a CSS animation and a <video> inside shadow roots (open and closed) are st
   );
   assert.equal(anim.wcag231, 'fail', msgs(anim));
   assert.equal(anim.general.maxFlashesPerSecond, 4);
-  const clip = (await writeClip('fail-full-4hz', '.mp4')).split('/').pop();
+  const clip = basename(await writeClip('fail-full-4hz', '.mp4'));
   const vid = run(
     page(
       'shadow-video',
