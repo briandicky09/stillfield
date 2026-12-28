@@ -67,7 +67,8 @@ export interface Reason {
     | 'incomplete'
     | 'sample-rate'
     | 'uncontrolled-content'
-    | 'no-frames';
+    | 'no-frames'
+    | 'limit-not-applied';
   level: 'fail' | 'warn' | 'info';
   message: string;
   start?: number;

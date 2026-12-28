@@ -5,7 +5,8 @@ import { openAsBlob } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT } from './helpers.ts';
-import { detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
+import { passthroughArgs } from '../src/node/ffmpeg.ts';
+import { detectFrameRate, mp4CutShort, mp4Rate } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
@@ -40,6 +41,83 @@ test('fragmented MP4 and unknown containers give no rate (the page then warns)',
   assert.equal(await detectFrameRate(new Blob([new Uint8Array(64)])), null);
 });
 
+test('a cut MP4 is found by its sample tables, and data behind a whole one is not a cut', async () => {
+  const file = make('rate-cut-short.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  assert.equal(await mp4CutShort(new Blob([data])), 'whole');
+  // The last 5 percent of the bytes gone: the sample tables still point at the missing chunks.
+  const cut = data.subarray(0, Math.floor(data.length * 0.95));
+  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
+  // Data of the camera behind a whole video is no sign of a cut, whatever its first bytes look like,
+  // even when they parse as a media box that declares bytes past the end of the file.
+  for (const more of [
+    Buffer.from('camera data, not a box'),
+    Buffer.alloc(40),
+    Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9]),
+    Buffer.concat([Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('mdat')]),
+  ]) {
+    assert.equal(await mp4CutShort(new Blob([data, more])), 'whole');
+  }
+});
+
+test('the cut check runs on fragmented MP4, and a clean box border is not called a cut', async () => {
+  const frag = make('rate-frag-cut.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']);
+  const data = Buffer.from(await (await openAsBlob(frag)).arrayBuffer());
+  assert.equal(await detectFrameRate(new Blob([data])), null); // no rate, as before
+  // A fragmented recording stopped at a clean box border is not provably cut.
+  assert.equal(await mp4CutShort(new Blob([data])), null);
+  // Cut mid-box: a top level box declares bytes past the end, but with no readable sample table
+  // the answer is 'maybe', never a proven cut.
+  const cut = data.subarray(0, data.length - 7);
+  assert.equal(await mp4CutShort(new Blob([cut])), 'maybe');
+});
+
+test('the cut check does not hang on the frame rate, and never walks a WebM', async () => {
+  // One video track whose edit list the rate reader refuses, so detectFrameRate gives no rate at all.
+  // The sample tables are still readable and decide the cut question on their own.
+  const u32 = (...v: number[]) => {
+    const b = Buffer.alloc(v.length * 4);
+    v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
+    return b;
+  };
+  const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
+  const full = (type: string, ...parts: Buffer[]) => box(type, u32(0), ...parts);
+  const build = (mediaBytes: number) => {
+    const ftyp = box('ftyp', Buffer.from('isom'), u32(0), Buffer.from('isom'));
+    const elst = full('elst', u32(1, 1000, 0, 0x00010001)); // a speed change: the rate reader refuses it
+    const stbl = box(
+      'stbl',
+      full('stsd', u32(1), box('avc1', u32(0, 1), Buffer.alloc(70))),
+      full('stts', u32(1, 10, 40)),
+      full('stsc', u32(1, 1, 10, 1)), // one chunk holding all 10 samples
+      full('stsz', u32(100, 10)), // 100 bytes each
+      full('stco', u32(1, 0)), // chunk offset patched below
+    );
+    const trak = box('trak', box('edts', elst), box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', stbl)));
+    const moov = box('moov', trak);
+    const mdat = box('mdat', Buffer.alloc(mediaBytes));
+    const file = Buffer.concat([ftyp, moov, mdat]);
+    return { file, moovStart: ftyp.length, mdatPayload: ftyp.length + moov.length + 8 };
+  };
+  // Patch the single stco entry to the mdat payload: find the stco box inside moov and write the offset.
+  const patch = (file: Buffer, moovStart: number, mdatPayload: number) => {
+    const at = file.indexOf(Buffer.from('stco'), moovStart);
+    assert.ok(at > 0, 'no stco box');
+    file.writeUInt32BE(mdatPayload, at + 12); // fourcc, version/flags and entry count, then the first entry
+  };
+  const whole = build(1000);
+  patch(whole.file, whole.moovStart, whole.mdatPayload);
+  assert.equal(await detectFrameRate(new Blob([whole.file])), null); // the rate reader refuses the edit list
+  assert.equal(await mp4CutShort(new Blob([whole.file])), 'whole');
+  const short = build(1000);
+  patch(short.file, short.moovStart, short.mdatPayload);
+  const cut = short.file.subarray(0, short.file.length - 50); // the last half of the one chunk is gone
+  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
+  // WebM and Matroska are never walked for this check.
+  const webm = make('rate-cut-check.webm', '24', ['-c:v', 'libvpx-vp9', '-b:v', '200k', '-deadline', 'realtime']);
+  assert.equal(await mp4CutShort(await openAsBlob(webm)), null);
+});
+
 test('a short burst of fast frames in a variable frame rate MP4 sets the fastest rate', async () => {
   // 60 s at 30 fps with 12 frames at 60 fps after 10 s: under 1% of the frames, so a percentile missed it
   const base = make('rate-burst-base.mp4', '30', ['-t', '60', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '600']);
@@ -59,18 +137,59 @@ test('a short burst of fast frames in a variable frame rate MP4 sets the fastest
 });
 
 /** The movie box of an MP4 with one video track, from its frame durations in milliseconds and any display offsets. */
-function movie(durations: number[], offsets?: number[], timescale = 1000, listed = durations.length): Uint8Array {
+function movie(durations: number[], offsets?: number[], timescale = 1000, listed = durations.length, color?: { primaries: number; transfer: number }): Uint8Array {
   const u32 = (...v: number[]) => {
     const b = Buffer.alloc(v.length * 4);
     v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
+    return b;
+  };
+  const u16 = (...v: number[]) => {
+    const b = Buffer.alloc(v.length * 2);
+    v.forEach((x, i) => b.writeUInt16BE(x, i * 2));
     return b;
   };
   const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
   const stts = box('stts', u32(0, durations.length, ...durations.flatMap((d) => [1, d])));
   const stsz = box('stsz', u32(0, 1, listed));
   const ctts = offsets ? [box('ctts', u32(0, offsets.length, ...offsets.flatMap((d) => [1, d])))] : [];
-  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, timescale, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...ctts, stsz))));
+  const stsd = color
+    ? [box('stsd', u32(0, 1), box('avc1', Buffer.alloc(78), box('colr', Buffer.from('nclx'), u16(color.primaries, color.transfer, 9), Buffer.from([0]))))]
+    : [];
+  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, timescale, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...stsd, ...ctts, stsz))));
 }
+
+test('HDR color metadata is read from synthetic MP4 and WebM containers', async () => {
+  const pq = mp4Rate(movie(new Array(48).fill(40), undefined, 1000, 48, { primaries: 9, transfer: 16 }));
+  assert.equal(pq?.primaries, 'bt2020');
+  assert.equal(pq?.transfer, 'smpte2084');
+  const hlg = mp4Rate(movie(new Array(48).fill(40), undefined, 1000, 48, { primaries: 9, transfer: 18 }));
+  assert.equal(hlg?.transfer, 'arib-std-b67');
+
+  const size = (length: number) => {
+    let bytes = 1;
+    while (length >= 2 ** (7 * bytes) - 1) bytes++;
+    const out = Buffer.alloc(bytes);
+    out.writeUIntBE(length + 2 ** (7 * bytes), 0, bytes);
+    return out;
+  };
+  const element = (id: string, ...parts: Buffer[]) => Buffer.concat([
+    Buffer.from(id, 'hex'),
+    size(parts.reduce((length, part) => length + part.length, 0)),
+    ...parts,
+  ]);
+  const integer = (id: string, value: number) => {
+    const out = Buffer.alloc(8);
+    out.writeBigUInt64BE(BigInt(value));
+    const first = out.findIndex((byte) => byte !== 0);
+    return element(id, out.subarray(first < 0 ? 7 : first));
+  };
+  const colour = element('55b0', integer('55bb', 9), integer('55ba', 16), integer('55b1', 9));
+  const track = element('ae', integer('d7', 1), integer('83', 1), integer('23e383', 41666666), element('e0', colour));
+  const file = new Blob([element('1a45dfa3'), element('18538067', element('1654ae6b', track))]);
+  const webm = await detectFrameRate(file);
+  assert.equal(webm?.primaries, 'bt2020');
+  assert.equal(webm?.transfer, 'smpte2084');
+});
 
 test('short frames between long ones set the fastest rate, so a strobe is not taken for a slow video', () => {
   // white for 33 ms, black for 125 ms: over 6 flashes a second, which 8 samples a second mostly miss
@@ -102,7 +221,7 @@ test('fragmented MP4 with samples in the movie box still has unknown frame rate'
   // Without empty_moov, the sample table describes only the first group of pictures.
   // The first second plays at 24 fps and the rest at 48 fps.
   const file = make('rate-frag-initial.mp4', '48', [
-    '-vf', 'setpts=N+min(N\\,24)', '-vsync', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
+    '-vf', 'setpts=N+min(N\\,24)', ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
   ]);
   assert.equal(await detectFrameRate(await openAsBlob(file)), null);
 });
@@ -256,4 +375,189 @@ test('a VP8 picture that is never shown is not a frame to read', async () => {
   const frame = (ms: number, first: number) => Buffer.concat([timedRgbFrameHeader(12, ms * 1000, 1000), Buffer.from([first]), Buffer.alloc(11)]);
   const rate = await detectFrameRate(new Blob([header, frame(0, 0x10), frame(40, 0x11), frame(41, 0x01), frame(80, 0x11)]));
   assert.deepEqual(round(rate?.frames?.at), [0, 0.04, 0.08]);
+});
+
+// Synthetic MP4 builders for the cut-check tests below: every box is written by hand, no ffmpeg needed.
+const cutU32 = (...v: number[]) => {
+  const b = Buffer.alloc(v.length * 4);
+  v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
+  return b;
+};
+const cutBox = (type: string, ...parts: Buffer[]) => Buffer.concat([cutU32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
+const cutFull = (type: string, ...parts: Buffer[]) => cutBox(type, cutU32(0), ...parts);
+
+/** A sample description entry whose data reference index is `ref`. */
+const cutDesc = (kind: string, ref: number) => {
+  const payload = Buffer.alloc(kind === 'soun' ? 28 : 78);
+  payload.writeUInt16BE(ref, 6);
+  return cutBox(kind === 'soun' ? 'mp4a' : 'avc1', payload);
+};
+
+/** A version 0 sound description, with the fields the cut check reads. */
+const cutSound = (type: string, channels: number, bits: number, compressionId = 0) => {
+  const payload = Buffer.alloc(28);
+  payload.writeUInt16BE(1, 6);
+  payload.writeUInt16BE(channels, 16);
+  payload.writeUInt16BE(bits, 18);
+  payload.writeInt16BE(compressionId, 20);
+  return cutBox(type, payload);
+};
+
+/** A dref entry: its flags say whether the data is inside this file. */
+const cutUrl = (self: boolean, type = 'url ') => cutBox(type, cutU32(self ? 1 : 0));
+
+/** One track: handler `kind`, one sample description, optional dinf/dref entries, `chunks` stco offsets, and
+ *  sample `sizes` in stsz, or in stz2 at `field` bits each. `uniform` states one size for all of them. `stbl`
+ *  false leaves out the sample table, `stco` false the chunk offsets. `desc` replaces the sample description and
+ *  `use` is the number of the one the samples name. */
+const cutTrack = (o: {
+  kind: string;
+  ref?: number;
+  dref?: Buffer[];
+  chunks?: number[];
+  sizes?: number[];
+  field?: number;
+  stbl?: boolean;
+  stco?: boolean;
+  desc?: Buffer;
+  use?: number;
+  uniform?: number;
+}): Buffer => {
+  const minf: Buffer[] = [];
+  if (o.dref) minf.push(cutBox('dinf', cutFull('dref', cutU32(o.dref.length), ...o.dref)));
+  if (o.stbl !== false) {
+    const stbl: Buffer[] = [cutFull('stsd', cutU32(1), o.desc ?? cutDesc(o.kind, o.ref ?? 1))];
+    if (o.chunks && o.sizes) {
+      stbl.push(cutFull('stsc', cutU32(1), cutU32(1, o.sizes.length / Math.max(1, o.chunks.length), o.use ?? 1)));
+      if (o.field) {
+        const head = Buffer.alloc(12);
+        head[7] = o.field;
+        head.writeUInt32BE(o.sizes.length, 8);
+        let data: Buffer;
+        if (o.field === 16) {
+          data = Buffer.alloc(o.sizes.length * 2);
+          o.sizes.forEach((s, i) => data.writeUInt16BE(s, i * 2));
+        } else if (o.field === 8) data = Buffer.from(o.sizes);
+        else {
+          data = Buffer.alloc(Math.ceil(o.sizes.length / 2));
+          o.sizes.forEach((s, i) => { data[i >> 1] |= (s & 0xf) << (i % 2 ? 0 : 4); });
+        }
+        stbl.push(cutBox('stz2', head, data));
+      } else if (o.uniform) stbl.push(cutFull('stsz', cutU32(o.uniform, o.sizes.length)));
+      else stbl.push(cutFull('stsz', cutU32(0), cutU32(o.sizes.length), ...o.sizes.map((s) => cutU32(s))));
+      if (o.stco !== false) stbl.push(cutFull('stco', cutU32(o.chunks.length), ...o.chunks.map((c) => cutU32(c))));
+    }
+    minf.push(cutBox('stbl', ...stbl));
+  }
+  return cutBox('trak', cutBox('mdia', cutBox('hdlr', cutU32(0, 0), Buffer.from(o.kind), cutU32(0, 0, 0)), cutBox('minf', ...minf)));
+};
+
+/** A whole file: ftyp, one moov with the tracks `make` builds, and an mdat of `media` bytes. `at` is the mdat
+ *  payload offset, for chunk offsets that point into the file. */
+const cutFile = (make: (at: number) => Buffer[], media: number): Buffer => {
+  const ftyp = cutBox('ftyp', Buffer.from('isom'), cutU32(0), Buffer.from('isom'));
+  const probe = cutBox('moov', ...make(0));
+  const at = ftyp.length + probe.length + 8;
+  const moov = cutBox('moov', ...make(at));
+  if (moov.length !== probe.length) throw new Error('moov size changed between passes');
+  return Buffer.concat([ftyp, moov, cutBox('mdat', Buffer.alloc(media))]);
+};
+
+test('a data reference into another file makes the cut answer unknown, never a cut', async () => {
+  // One video track, ten 100-byte samples in one chunk at offset 5000, past the end of these small files.
+  const track = (dref: Buffer[] | undefined, at: number) => cutTrack({ kind: 'vide', dref, chunks: [at], sizes: Array(10).fill(100) });
+  const past = 5000;
+  // The dref entry says the samples live in another file, so the offsets prove nothing about this one.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(false)], past)], 100)])), null);
+  // A self-contained reference, or no dref at all, keeps the answer the offsets give.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true)], past)], 100)])), 'cut');
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track(undefined, past)], 100)])), 'cut');
+  // QuickTime writes its own files with an alis entry that has the same flag.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true, 'alis')], past)], 100)])), 'cut');
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(true, 'alis')], at)], 2000)])), 'whole');
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(false, 'alis')], past)], 100)])), null);
+  // Offsets inside the file prove nothing either when the reference points elsewhere.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(false)], at)], 2000)])), null);
+  // An external track cannot turn a healthy self-contained track into a cut.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    track([cutUrl(false)], past),
+    cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100) }),
+  ], 2000)])), null);
+});
+
+test('stz2 tables are read like stsz, and an unreadable audio track forbids a whole answer', async () => {
+  const video = (at: number) => cutTrack({ kind: 'vide', chunks: [at], sizes: Array(10).fill(100) });
+  // Video whole, audio in stz2 with its bytes past the end: only the table form differs from stsz.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 8 }),
+  ], 2000)])), 'cut');
+  // The same audio inside the file is whole, in stz2 as in stsz.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [at + 500], sizes: Array(10).fill(100), field: 8 }),
+  ], 2000)])), 'whole');
+  // 4-bit and 16-bit stz2 sizes read the same way.
+  for (const field of [4, 16]) {
+    const sizes = Array(10).fill(field === 4 ? 9 : 100);
+    assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, field })], 100)])), 'cut');
+  }
+  // An audio track whose tables cannot be read (no chunk offsets) forbids 'whole' from the video alone.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100), stco: false }),
+  ], 2000)])), null);
+  // A track of another kind without tables changes nothing.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [video(at), cutTrack({ kind: 'text', stbl: false })], 2000)])), 'whole');
+  // An stz2 field size that is not 4, 8 or 16 cannot be read.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 32 }),
+  ], 2000)])), null);
+});
+
+test('a zero-byte sample references no data, so its chunk offset is not a cut', async () => {
+  // One sample of zero bytes in a chunk past the end: no byte is missing.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes: [0] })], 100)])), null);
+  // A zero-byte chunk beside a real one: only the real bytes count.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [cutTrack({ kind: 'vide', chunks: [5000, at], sizes: [0, 100] })], 2000)])), 'whole');
+});
+
+test('old compressed QuickTime sound counts samples, not bytes, so it proves no cut', async () => {
+  const video = (at: number) => cutTrack({ kind: 'vide', chunks: [at], sizes: Array(10).fill(100) });
+  const sound = (desc: Buffer, at: number, uniform: number) => cutTrack({ kind: 'soun', desc, chunks: [at], sizes: Array(6000).fill(uniform), uniform });
+  const answer = (desc: Buffer, uniform = 1) => mp4CutShort(new Blob([cutFile((at) => [video(at), sound(desc, at + 1000, uniform)], 2000)]));
+  // 6000 samples of MACE 6:1 take 1000 bytes, all in the file. The table states 6000 sizes of one byte.
+  assert.equal(await answer(cutSound('MAC6', 1, 16)), null);
+  assert.equal(await answer(cutSound('ima4', 2, 16, -1)), null);
+  // Older writers state one byte for 16 bit sound too.
+  assert.equal(await answer(cutSound('twos', 2, 16)), null);
+  // Compression ID -2 says the sizes are real, and one byte a sample is right for 8 bit mono and for u-law.
+  for (const desc of [cutSound('ima4', 1, 16, -2), cutSound('raw ', 1, 8), cutSound('ulaw', 1, 16)]) assert.equal(await answer(desc), 'cut');
+  // Equal sizes above one byte are ordinary for ISO sound.
+  assert.equal(await answer(cutSound('mp4a', 2, 16), 100), 'cut');
+});
+
+test('a sample description, a data reference or a chunk that is missing leaves the answer open', async () => {
+  const sizes = Array(10).fill(100);
+  const broken = [
+    { use: 2 }, // the table names a second description, there is only one
+    { ref: 2, dref: [cutUrl(true)] }, // the description names a second reference, there is only one
+    { chunks: [] }, // ten samples and no chunk that holds them
+  ];
+  for (const part of broken) {
+    for (const media of [100, 6000]) {
+      assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, ...part })], media)])), null);
+    }
+    // Beside a whole video, the sound that cannot be checked forbids 'whole'.
+    assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+      cutTrack({ kind: 'vide', chunks: [at], sizes }),
+      cutTrack({ kind: 'soun', chunks: [at], sizes, ...part }),
+    ], 2000)])), null);
+  }
+  // A sound track without any sample is an ordinary empty track.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    cutTrack({ kind: 'vide', chunks: [at], sizes }),
+    cutTrack({ kind: 'soun', chunks: [], sizes: [] }),
+  ], 2000)])), 'whole');
 });

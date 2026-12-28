@@ -1,8 +1,7 @@
 // GitHub Action entry point (run by action.yml with Node 22.18 or newer, which runs TypeScript directly).
-import { appendFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, globSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { extname } from 'node:path';
 import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { sameFile, screen, toSarif } from './node/screen.ts';
@@ -19,17 +18,11 @@ function gitDiff(args: string[]): string[] {
   return r.stdout.split('\0').filter(Boolean);
 }
 
-/** Fetch a commit that a shallow checkout does not have. */
-function fetchCommit(sha: string, eventRepository?: string): void {
+/** A push of several commits starts before a shallow checkout does, so that one commit is fetched. */
+function fetchCommit(sha: string): void {
   if (spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`]).status === 0) return;
-  const remotes = [...new Set(['origin', eventRepository].filter((x): x is string => Boolean(x)))];
-  let detail = '';
-  for (const remote of remotes) {
-    const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=1', remote, sha], { encoding: 'utf8' });
-    if (r.status === 0) return;
-    detail = r.stderr.trim();
-  }
-  throw new Error(`The commit (${sha}) is not in the checkout and could not be fetched from ${remotes.join(' or ')}. Check out with fetch-depth: 0. ${detail}`);
+  const r = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--depth=1', 'origin', sha], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`The commit before this push (${sha}) is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${r.stderr.trim()}`);
 }
 
 /** The first parent of a pushed commit, or the empty tree when it has none. */
@@ -49,59 +42,14 @@ function parentOf(sha: string): string {
   return parent ?? spawnSync('git', ['hash-object', '-t', 'tree', '--stdin'], { input: '', encoding: 'utf8' }).stdout.trim();
 }
 
-function eventPayload(): any {
-  return existsSync(env('GITHUB_EVENT_PATH')) ? JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')) : {};
-}
-
-function mergeCheckoutHasHead(head: string): boolean {
-  const r = spawnSync('git', ['rev-parse', 'HEAD^2'], { encoding: 'utf8' });
-  return r.status === 0 && r.stdout.trim() === head;
-}
-
-/** The point where the pull request forked, not the base branch's latest commit. */
-function mergeBase(base: string, head: string, baseRepository?: string, headRepository?: string): string {
-  fetchCommit(base, baseRepository);
-  fetchCommit(head, headRepository);
-  const find = () => spawnSync('git', ['merge-base', base, head], { encoding: 'utf8' });
-  let found = find();
-  if (found.status === 0) return found.stdout.trim();
-  let detail = found.stderr.trim();
-  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).stdout.trim() === 'true';
-  if (shallow) {
-    for (const [sha, repository] of [[base, baseRepository], [head, headRepository]] as const) {
-      const remotes = [...new Set(['origin', repository].filter((x): x is string => Boolean(x)))];
-      for (const remote of remotes) {
-        const fetched = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--unshallow', remote, sha], { encoding: 'utf8' });
-        if (fetched.status === 0) {
-          found = find();
-          if (found.status === 0) return found.stdout.trim();
-        }
-        detail = fetched.stderr.trim() || detail;
-      }
-    }
-  }
-  throw new Error(`The merge base of ${base} and ${head} is not in the checkout and could not be fetched. Check out with fetch-depth: 0. ${detail}`);
-}
-
 /** Media files changed by this pull request or push. */
-export function changedFiles(exts: Set<string>, payload = eventPayload()): string[] {
+export function changedFiles(exts: Set<string>): string[] {
   let files: string[] = [];
   const event = env('GITHUB_EVENT_NAME');
+  const payload = existsSync(env('GITHUB_EVENT_PATH')) ? JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')) : {};
   if (event.startsWith('pull_request')) {
-    const base = payload.pull_request?.base?.sha;
-    const head = payload.pull_request?.head?.sha;
-    if (base && head) {
-      if (mergeCheckoutHasHead(head)) {
-        // The merge result already contains the base's newer changes. Its first-parent diff is exactly the PR's.
-        files = gitDiff(['HEAD^1', 'HEAD']);
-      } else {
-        const ancestor = mergeBase(base, head, payload.pull_request.base?.repo?.clone_url, payload.pull_request.head?.repo?.clone_url);
-        files = gitDiff([ancestor, head]);
-      }
-    } else {
-      // Without event SHAs, assume actions/checkout's merge commit and its first parent.
-      files = gitDiff(['HEAD^1', 'HEAD']);
-    }
+    // actions/checkout checks out the merge commit; its first parent is the base branch
+    files = gitDiff(['HEAD^1', 'HEAD']);
   } else if (payload.before && !/^0+$/.test(payload.before)) {
     fetchCommit(payload.before);
     files = gitDiff([payload.before, payload.after ?? 'HEAD']);
@@ -113,32 +61,6 @@ export function changedFiles(exts: Set<string>, payload = eventPayload()): strin
     files = gitDiff(['HEAD^1', 'HEAD']);
   }
   return files.filter((f) => exts.has(extname(f).toLowerCase().slice(1)));
-}
-
-function checkoutHasCommit(sha: string): boolean {
-  for (const rev of ['HEAD', 'HEAD^2']) {
-    const r = spawnSync('git', ['rev-parse', rev], { encoding: 'utf8' });
-    if (r.status === 0 && r.stdout.trim() === sha) return true;
-  }
-  return false;
-}
-
-/** Screen a blob from the event head without changing the user's checkout. */
-async function screenFromCommit(file: string, sha: string, options: Parameters<typeof screen>[1]): Promise<Report> {
-  const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`could not read ${file} from ${sha}: ${r.stderr.toString().trim()}`);
-  const root = mkdtempSync(join(tmpdir(), 'stillfield-action-'));
-  try {
-    const destination = resolve(root, file);
-    if (destination === root || !destination.startsWith(root + sep)) throw new Error(`unsafe media path ${file}`);
-    mkdirSync(dirname(destination), { recursive: true });
-    writeFileSync(destination, r.stdout);
-    const report = await screen(destination, options);
-    report.media.source = file;
-    return report;
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 function explicitFiles(patterns: string[]): string[] {
@@ -172,12 +94,7 @@ async function main(): Promise<number> {
   const display = parseDisplay(env('INPUT_DISPLAY', 'auto') || 'auto', 'display');
   const failOn = env('INPUT_FAIL_ON', 'fail') || 'fail';
   if (!['fail', 'warn'].includes(failOn)) throw new Error(`fail-on must be fail or warn (got "${failOn}")`);
-  const payload = patterns.length ? {} : eventPayload();
-  const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts, payload);
-  const eventHead: string | undefined = !patterns.length && env('GITHUB_EVENT_NAME').startsWith('pull_request') && payload.pull_request?.base?.sha && payload.pull_request?.head?.sha
-    ? payload.pull_request.head.sha
-    : undefined;
-  const materializeHead = eventHead && !checkoutHasCommit(eventHead) ? eventHead : undefined;
+  const files = patterns.length ? explicitFiles(patterns) : changedFiles(exts);
   const sarifPath = env('INPUT_SARIF', 'stillfield.sarif') || 'stillfield.sarif';
   const overwritesInput = (file: string) => {
     if (sameFile(file, sarifPath)) return true;
@@ -193,8 +110,7 @@ async function main(): Promise<number> {
   let errors = 0;
   for (const f of files) {
     try {
-      const options = { areaRule: area, display, timeline: false };
-      const r = materializeHead ? await screenFromCommit(f, materializeHead, options) : await screen(f, options);
+      const r = await screen(f, { areaRule: area, display, timeline: false });
       reports.push(r);
       const w = r.worstWindows[0];
       // a file that could not be read in full, with no failure in the part read, counts as an error, not a pass

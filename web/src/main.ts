@@ -5,7 +5,8 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { detectFrameRate } from './framerate.ts';
+import { detectFrameRate, mp4CutShort, type CutShort } from './framerate.ts';
+import { ownRateText } from './messages.ts';
 import { FrameReader } from './seek.ts';
 import type { Reason } from '../../src/core/index.ts';
 
@@ -39,6 +40,8 @@ let worker: Worker | null = null;
 let job = new AbortController();
 let current: Result | null = null;
 let selected = 0;
+/** Set by the drop handler when several files are dropped at once; added to the report notes and cleared. */
+let extraFilesNote = '';
 
 /** Ends the job on screen, its worker included, and returns the signal of the next one. */
 function newJob(): AbortSignal {
@@ -157,6 +160,21 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   }
 }
 
+/** What the page says about a file whose own metadata points past its end: firm when the frame tables prove it, narrow when only a box header does. */
+const cutMessage = (cut: CutShort) =>
+  cut === 'cut'
+    ? 'This file is cut short: its own frame tables point to media data past the end of the file, so the end could not be screened.'
+    : 'This file may be cut short: its container declares data past the end of the file, but its frame tables could not be read to say which part is missing.';
+
+/** Refuses a file nothing could be decoded from, naming the cut short when the container proves it. */
+async function throwIfUnreadable(blob: Blob, err: unknown): Promise<never> {
+  const cut = await mp4CutShort(blob);
+  if (cut === 'cut' || cut === 'maybe') {
+    throw new Error(`${cutMessage(cut)} Screen it with the command line, which reports what part could be read.`);
+  }
+  throw err;
+}
+
 async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
   const s = settings();
   busy(name, 0, 'Reading video');
@@ -206,7 +224,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     v.addEventListener('error', error);
   });
   try {
-    await waitFor('loadeddata');
+    try {
+      await waitFor('loadeddata');
+    } catch (err) {
+      // Nothing could be decoded: refuse, and name the cut short when the container itself proves it.
+      await throwIfUnreadable(blob, err);
+    }
     signal.throwIfAborted();
     const W = v.videoWidth;
     const H = v.videoHeight;
@@ -219,15 +242,25 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     };
     let duration = v.duration;
     if (!Number.isFinite(duration)) {
-      await seekTo(1e101);
-      duration = v.duration;
-      await seekTo(0);
+      try {
+        await seekTo(1e101);
+        duration = v.duration;
+        await seekTo(0);
+      } catch (err) {
+        // A cut file can fail the very seek that would find its end: name the cut short instead of a bare timeout.
+        await throwIfUnreadable(blob, err);
+      }
     }
     // The page never plays the video, so it reads the time of every frame from the container and seeks to each of them.
     // When it cannot, or another rate is chosen, it samples at an even rate.
     const rate = await detectFrameRate(blob);
+    // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
+    // incomplete rather than refused, and a failure found in the part read still stands.
+    const cut = await mp4CutShort(blob);
     signal.throwIfAborted();
-    const frames = rate?.frames;
+    const isCut = cut === 'cut' || cut === 'maybe';
+    // The list of a file that is cut short names frames that are not there: sample what can be read.
+    const frames = isCut ? null : rate?.frames;
     if (frames && duration < MAX_SECONDS && frames.at[frames.to - 1] >= duration) {
       // The length in the header can be too short. Chromium finds that out when it reads the end.
       await seekTo(duration);
@@ -261,10 +294,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
       const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
       if (!rate || !Number.isFinite(rate.maxFps)) return `The video's frame rate could not be read from the file, ${how}; a video with more frames a second can hide flashing between the samples. ${cli}`;
-      const own = rate.maxFps > rate.fps * 1.001 ? `up to ${rate.maxFps.toFixed(2)}` : rate.fps.toFixed(2);
-      return `The video has ${own} frames a second (its frame rate) ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
+      return `The video has ${ownRateText(rate)} ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
     };
     const reasons: Reason[] = [];
+    if (isCut) reasons.push({ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` });
     if (!lengthKnown) {
       reasons.push({
         code: 'incomplete',
@@ -290,13 +323,22 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const notes = [
       `Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
+    if (rate?.transfer === 'smpte2084' || rate?.transfer === 'arib-std-b67') {
+      const plain = rate.transfer === 'smpte2084' ? 'PQ' : 'HLG';
+      notes.push(`HDR source (${plain}, ${rate.transfer}); this browser decoded the frames to sRGB. Flashes in brighter HDR light were not checked with the ITU-R BT.1702 rule. Screen the file with the command line for that check.`);
+    }
+    if (extraFilesNote) {
+      notes.push(extraFilesNote);
+      extraFilesNote = '';
+    }
     runJob(signal, async (w) => {
       try {
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, reasons });
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
         let sent = 0;
-        for (let i = 0; i < n; i++) {
+        let endTime: number | undefined = lengthKnown ? total : undefined;
+        read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           let t = i / fps;
           let target: number;
@@ -309,8 +351,18 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let found = false;
           let right = false;
           for (let tries = 5; tries && !right; tries--) {
-            if (reader && shots) found = await reader.show(target, shots[i].frame);
-            else await seekTo(target);
+            try {
+              if (reader && shots) found = await reader.show(target, shots[i].frame);
+              else await seekTo(target);
+            } catch (err) {
+              if (signal.aborted) return;
+              if (!isCut) throw err;
+              // A file known to be cut short can refuse seeks past its readable part: keep what decoded and
+              // end the report there. Nothing decoded at all is a refusal, not a report.
+              if (!sent) await throwIfUnreadable(blob, err);
+              endTime = t;
+              break read;
+            }
             if (signal.aborted) return;
             // The video can move on to another frame at any moment, so the time and the picture come from one object.
             const frame = found ? shownFrame(v) : null;
@@ -332,7 +384,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           sent++;
         }
         const message = missedFrames();
-        post(w, { type: 'end', endTime: lengthKnown ? total : undefined, sampled: message !== null, reasons: message ? [{ code: 'sample-rate', level: 'warn', message }] : [] });
+        post(w, { type: 'end', endTime, sampled: message !== null, reasons: message ? [{ code: 'sample-rate', level: 'warn', message }] : [] });
       } finally {
         if (!signal.aborted) release();
       }
@@ -359,6 +411,10 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   if (gif.loopCount !== null && gif.frames.length > 1) notes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (gif.delayClamped) notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
   if (gif.transparent) notes.push('Transparent pixels were screened over white.');
+  if (extraFilesNote) {
+    notes.push(extraFilesNote);
+    extraFilesNote = '';
+  }
   const reasons: Reason[] = gif.truncated
     ? [{ code: 'incomplete', level: 'warn', message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.` }]
     : [];
@@ -623,6 +679,7 @@ function setup(): void {
   const file = $('file') as HTMLInputElement;
   file.addEventListener('change', () => {
     const f = file.files?.[0];
+    extraFilesNote = '';
     if (f) start(f, f.name);
     file.value = '';
   });
@@ -636,11 +693,16 @@ function setup(): void {
   document.body.addEventListener('dragleave', over(false));
   document.body.addEventListener('drop', (e) => {
     over(false)(e);
-    const f = e.dataTransfer?.files?.[0];
+    const files = e.dataTransfer?.files;
+    const f = files?.[0];
+    extraFilesNote = files && files.length > 1 && f
+      ? `Only the first of ${files.length} dropped files was screened: ${f.name}.`
+      : '';
     if (f) start(f, f.name);
   });
   $('url-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    extraFilesNote = '';
     const u = ($('url') as HTMLInputElement).value.trim();
     if (u) run((signal) => screenUrl(u, signal));
   });
@@ -670,6 +732,7 @@ function setup(): void {
   }).join('');
   list.querySelectorAll('button').forEach((b) =>
     b.addEventListener('click', () => {
+      extraFilesNote = '';
       list.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       const name = b.dataset.name!;
       const spec = CLIPS.find((c) => c.name === name)!;
