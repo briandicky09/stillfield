@@ -21,6 +21,35 @@ const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
 
+test('--red-floor changes detection of dark red flashes in a video', () => {
+  const raw = join(OUT, 'dark-red.rgb');
+  const input = join(OUT, 'dark-red.mp4');
+  // Alternate black and dark red, like the GIF regression. Encode losslessly so the
+  // video pixels stay below the default red floor but above a floor of zero.
+  const frames = Buffer.alloc(16 * 16 * 3 * 12);
+  for (let i = 1; i < 12; i += 2) {
+    for (let p = i * 16 * 16 * 3; p < (i + 1) * 16 * 16 * 3; p += 3) frames[p] = 16;
+  }
+  writeFileSync(raw, frames);
+  ff('-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '16x16', '-r', '10', '-i', raw,
+    '-c:v', 'libx264rgb', '-qp', '0', input);
+
+  const normal = runCli([input, '--area', 'frame', '--json']);
+  assert.equal(normal.code, 0, normal.stderr);
+  const before = JSON.parse(normal.stdout);
+  assert.equal(before.complete, true);
+  assert.equal(before.wcag231, 'pass');
+  assert.equal(before.red.maxFlashesPerSecond, 0);
+
+  const lowered = runCli([input, '--area', 'frame', '--red-floor', '0', '--json']);
+  assert.equal(lowered.code, 1, lowered.stderr);
+  const after = JSON.parse(lowered.stdout);
+  assert.equal(after.complete, true);
+  assert.equal(after.wcag231, 'fail');
+  assert.equal(after.red.maxFlashesPerSecond, 5);
+  assert.equal(after.general.maxFlashesPerSecond, 0);
+});
+
 test('a variable frame rate video that holds its last frame for 4 s is read in full, not truncated', () => {
   // 60 frames at 30 fps, then the last frame's own duration set to 4 s (as screen recorders write a final hold)
   const cfr = join(OUT, 'vfr-base.mp4');
