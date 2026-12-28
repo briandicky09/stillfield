@@ -312,7 +312,7 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
     reasons.push({
       code: 'limit-not-applied',
       level: 'info',
-      message: 'The --max-seconds limit applies to videos only and was not used for these PNG files.',
+      message: 'The --max-seconds limit applies to videos only and was not used for PNG files.',
     });
   }
   let noted = false;
