@@ -8,7 +8,7 @@ export interface FrameRate {
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
   maxFps: number;
   container: 'mp4' | 'webm';
-  /** True when a top level box declares data past the actual end of the file. */
+  /** True when the media data goes on past the actual end of the file. */
   truncated?: boolean;
   /** H.273 color metadata, when the container names it. */
   primaries?: string;
@@ -413,8 +413,9 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
         size = u64(h, 8);
         head2 = 16;
       } else if (size === 0) size = blob.size - p;
-      if (size < head2) return null;
-      if (p + size > blob.size) return rate ? { ...rate, truncated: true } : null;
+      // Some cameras put data of their own behind the last box. Only media data that is missing says the file is cut.
+      if (size < head2) return rate;
+      if (p + size > blob.size) return rate && type === 'mdat' ? { ...rate, truncated: true } : rate;
       if (type === 'moov') {
         if (size > MAX_MOOV) return null;
         rate = mp4Rate(await bytes(blob, p + head2, p + size));

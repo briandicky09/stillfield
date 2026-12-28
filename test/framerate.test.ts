@@ -49,6 +49,12 @@ test('an MP4 whose media box continues past the file end is marked as cut short'
   const cut = data.subarray(0, Math.floor(data.length * 0.95));
   const partial = await detectFrameRate(new Blob([cut]));
   assert.equal(partial?.truncated, true);
+  // Data of the camera behind a whole video is no sign of a cut, whatever size its first bytes seem to give.
+  for (const more of [Buffer.from('camera data, not a box'), Buffer.alloc(40), Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9])]) {
+    const rate = await detectFrameRate(new Blob([data, more]));
+    assert.equal(rate?.fps, whole.fps);
+    assert.equal(rate?.truncated, undefined);
+  }
 });
 
 test('a short burst of fast frames in a variable frame rate MP4 sets the fastest rate', async () => {
