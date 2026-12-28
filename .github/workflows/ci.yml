@@ -36,11 +36,13 @@ jobs:
           cache: npm
       - name: Install ffmpeg, dependencies and Chromium
         run: |
-          # Now and then the package server does not answer, and apt waits until the job ends. So each try has a limit.
+          # Now and then the install stops until the job ends. So each try has a limit, a silent server is given up after
+          # 15 seconds, and the index of the manual pages, which can take minutes, is not built.
+          sudo rm -f /var/lib/man-db/auto-update
           (
             for try in 1 2 3; do
-              sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -qq && apt-get install -y -qq ffmpeg' && exit 0
-              echo "try $try did not finish"
+              sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -o Acquire::http::Timeout=15 && apt-get install -y -o Acquire::http::Timeout=15 ffmpeg' && exit 0
+              echo "try $try did not finish, $(date -u +%T)"
             done
             exit 1
           ) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
