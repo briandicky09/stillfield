@@ -44,6 +44,38 @@ test('a video cut short is refused instead of reporting a pass', async () => {
   assert.match(result.errors.join(' '), /cut short/);
 });
 
+test('a cut video that still decodes its first part is screened, fails, and is marked incomplete', async () => {
+  // Flashing from the first frame, then cut. The box headers are made consistent with the shorter file so the
+  // browser loads the readable prefix; only the sample tables still point past the end.
+  const source = await writeClip('fail-full-4hz', '.mp4');
+  const fast = join(OUT, 'cut-prefix-faststart.mp4');
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', source, '-c', 'copy', '-movflags', '+faststart', fast], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  const data = await readFile(fast);
+  const view = Buffer.from(data.subarray(0, Math.floor(data.length * 0.95)));
+  let p = 0;
+  let patched = false;
+  while (p + 8 <= view.length) {
+    const size = view.readUInt32BE(p);
+    const type = view.toString('ascii', p + 4, p + 8);
+    if (size === 1 || size < 8) break; // 64 bit or broken sizes are not expected in this file
+    if (type === 'mdat') {
+      view.writeUInt32BE(view.length - p, p);
+      patched = true;
+      break;
+    }
+    p += size;
+  }
+  assert.ok(patched, 'no mdat box found to patch');
+  const file = join(OUT, 'cut-prefix.mp4');
+  await writeFile(file, view);
+  const result = await dropFile(file);
+  assert.deepEqual(result.errors, []);
+  // The failure found in the readable part still stands, and the report says the end was not screened.
+  assert.equal(result.verdict, 'Fail');
+  assert.match(result.reasons, /cut short/);
+});
+
 test('a failing MP4 dropped on the page fails, and nothing is played', async () => {
   const r = await dropFile(await writeClip('fail-full-4hz', '.mp4'));
   assert.deepEqual(r.errors, []);

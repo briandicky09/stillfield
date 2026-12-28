@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { detectFrameRate, mp4CutShort, type FrameRate } from './framerate.ts';
+import { detectFrameRate, mp4CutShort, type CutShort } from './framerate.ts';
 import type { Reason } from '../../src/core/index.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -147,11 +147,19 @@ function post(w: Worker, m: ToWorker, transfer: Transferable[] = []): void {
   w.postMessage(m, transfer);
 }
 
-async function throwIfCutShort(blob: Blob): Promise<void> {
+/** What the page says about a file whose own metadata points past its end: firm when the frame tables prove it, narrow when only a box header does. */
+const cutMessage = (cut: CutShort) =>
+  cut === 'cut'
+    ? 'This file is cut short: its own frame tables point to media data past the end of the file, so the end could not be screened.'
+    : 'This file may be cut short: its container declares data past the end of the file, but its frame tables could not be read to say which part is missing.';
+
+/** Refuses a file nothing could be decoded from, naming the cut short when the container proves it. */
+async function throwIfUnreadable(blob: Blob, err: unknown): Promise<never> {
   const cut = await mp4CutShort(blob);
   if (cut === 'cut' || cut === 'maybe') {
-    throw new Error('This file is cut short: its container declares media data past the end of the file. Screen it with the command line, which reports what part could be read.');
+    throw new Error(`${cutMessage(cut)} Screen it with the command line, which reports what part could be read.`);
   }
+  throw err;
 }
 
 async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
@@ -206,8 +214,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     try {
       await waitFor('loadeddata');
     } catch (err) {
-      await throwIfCutShort(blob);
-      throw err;
+      // Nothing could be decoded: refuse, and name the cut short when the container itself proves it.
+      await throwIfUnreadable(blob, err);
     }
     signal.throwIfAborted();
     const W = v.videoWidth;
@@ -221,20 +229,30 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         v.currentTime = t;
         return waitFor('seeked');
       };
-      await seekTo(1e101);
-      duration = v.duration;
-      await seekTo(0);
+      try {
+        await seekTo(1e101);
+        duration = v.duration;
+        await seekTo(0);
+      } catch (err) {
+        // A cut file can fail the very seek that would find its end: name the cut short instead of a bare timeout.
+        await throwIfUnreadable(blob, err);
+      }
     }
     const lengthKnown = Number.isFinite(duration) && duration > 0;
     const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
     // The page never plays the video, so it reads the frame rate from the container and samples at that rate.
     const rate = await detectFrameRate(blob);
+    // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
+    // incomplete rather than refused, and a failure found in the part read still stands.
+    const cut = await mp4CutShort(blob);
     signal.throwIfAborted();
-    await throwIfCutShort(blob);
     const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const reasons: Reason[] = [];
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
+    if (cut === 'cut' || cut === 'maybe') {
+      reasons.push({ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` });
+    }
     if (!rate) {
       reasons.push({
         code: 'sample-rate',
@@ -275,21 +293,34 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       `Decoded by this browser and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
     if (rate?.transfer === 'smpte2084' || rate?.transfer === 'arib-std-b67') {
-      notes.push(`HDR source (${rate.transfer}); this browser decoded the frames to sRGB. Flashes in brighter HDR light were not checked with the ITU-R BT.1702 rule. Screen the file with the command line for that check.`);
+      const plain = rate.transfer === 'smpte2084' ? 'PQ' : 'HLG';
+      notes.push(`HDR source (${plain}, ${rate.transfer}); this browser decoded the frames to sRGB. Flashes in brighter HDR light were not checked with the ITU-R BT.1702 rule. Screen the file with the command line for that check.`);
     }
     runJob(signal, async (w) => {
       try {
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
         // The final picture can be shorter than a sampling interval.
         const n = Math.max(1, Math.ceil(total * fps - 1e-6));
+        let endTime: number | undefined = lengthKnown ? total : undefined;
+        let screened = 0;
         for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           const t = i / fps;
           const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
           if (t >= end) break;
           const target = t + Math.min(end - t, 1 / fps) / 2;
-          v.currentTime = target;
-          await waitFor('seeked');
+          try {
+            v.currentTime = target;
+            await waitFor('seeked');
+          } catch (err) {
+            if (signal.aborted) return;
+            if (cut !== 'cut' && cut !== 'maybe') throw err;
+            // A file known to be cut short can refuse seeks past its readable part: keep what decoded and
+            // end the report there. Nothing decoded at all is a refusal, not a report.
+            if (!screened) await throwIfUnreadable(blob, err);
+            endTime = t;
+            break;
+          }
           if (signal.aborted) return;
           // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
           // as for GIFs, not from the frame before.
@@ -298,8 +329,9 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           ctx.drawImage(v, 0, 0, fw, fh);
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
+          screened++;
         }
-        post(w, { type: 'end', endTime: lengthKnown ? total : undefined });
+        post(w, { type: 'end', endTime });
       } finally {
         if (!signal.aborted) release();
       }
