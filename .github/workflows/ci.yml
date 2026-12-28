@@ -36,12 +36,25 @@ jobs:
           cache: npm
       - name: Install ffmpeg, dependencies and Chromium
         run: |
-          (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
+          # Now and then the install stops until the job ends. So each try has a limit, a silent server is given up after
+          # 15 seconds, and the index of the manual pages, which can take minutes, is not built.
+          sudo rm -f /var/lib/man-db/auto-update
+          (
+            for try in 1 2 3; do
+              sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -o Acquire::http::Timeout=15 && apt-get install -y -o Acquire::http::Timeout=15 ffmpeg' && exit 0
+              echo "try $try did not finish, $(date -u +%T)"
+            done
+            exit 1
+          ) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
           ffmpeg=$!
           npm ci --no-audit --no-fund
           # The runner has the system libraries already, because it ships with Google Chrome.
           npx playwright-core install chromium
           wait "$ffmpeg" || { cat "$RUNNER_TEMP/ffmpeg.log"; exit 1; }
+          grep "did not finish" "$RUNNER_TEMP/ffmpeg.log" || true
+      - name: Check web types
+        if: matrix.part == 1
+        run: npm run typecheck:web
       - name: Run part ${{ matrix.part }} of the tests
         run: node test/run-shard.ts ${{ matrix.part }}/${{ strategy.job-total }}
 

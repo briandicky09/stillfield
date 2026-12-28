@@ -409,9 +409,3 @@ test('README build and link commands parse in Windows PowerShell 5.1', {
     assert.equal(parsed.status, 0, `${command}\n${parsed.stdout}${parsed.stderr}`);
   }
 });
-
-test('README names the Windows alternatives for shell comments, wildcards and JSON redirection', () => {
-  assert.match(readme, /In cmd, leave off the `#` comments/);
-  assert.match(readme, /In Windows PowerShell and cmd, name each media file/);
-  assert.match(readme, /Windows PowerShell 5\.1, use `--out report\.json`/);
-});

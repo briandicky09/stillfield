@@ -5,21 +5,25 @@ import { readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-/** Seconds a file took on a GitHub runner (25 December 2026). Only a hint: a wrong number costs time, never a test. */
+/** Seconds a file took on a GitHub runner (25 and 28 December 2026). Only a hint: a wrong number costs time, never a test. */
 const SECONDS: Readonly<Record<string, number>> = {
   'cli.test.ts': 91,
-  'web.test.ts': 76,
+  'web.test.ts': 109,
   'coverage.test.ts': 72,
   'web-long.test.ts': 69,
   'url-images.test.ts': 64,
+  'web-rounding.test.ts': 57,
   'regressions-node.test.ts': 55,
   'analyzer.test.ts': 54,
   'url.test.ts': 52,
   'action.test.ts': 23,
   'picture.test.ts': 15,
   'gif.test.ts': 12,
+  'web-frames.test.ts': 15,
+  'web-frag.test.ts': 2,
+  'web-tfdt.test.ts': 7,
   'mcp.test.ts': 6,
-  'framerate.test.ts': 5,
+  'framerate.test.ts': 8,
 };
 
 /** What a file that is not listed counts for. */

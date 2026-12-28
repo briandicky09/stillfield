@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { PNG } from 'pngjs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { CLI, OUT, runCli, writeClip } from './helpers.ts';
 import { msgs, page, run, short, stillPng, type Rep } from './url-page.ts';
 
 test('animated images, SVG animation and frames in a page are named as not controlled, never silently passed', async () => {
-  const gif = (await writeClip('fail-full-4hz', '.gif')).split('/').pop();
+  const gif = basename(await writeClip('fail-full-4hz', '.gif'));
   const still = join(OUT, 'still.png');
   if (!existsSync(still)) {
     const png = new PNG({ width: 8, height: 8 });
@@ -44,7 +44,7 @@ test('more images than page mode checks gives a warning that names how many were
 });
 
 test('an animated image added after the settle time, or on a pseudo element, is named', async () => {
-  const gif = (await writeClip('fail-full-4hz', '.gif')).split('/').pop();
+  const gif = basename(await writeClip('fail-full-4hz', '.gif'));
   // small (60 x 60 CSS px), so the capture alone cannot fail on area and only the warning stops a plain Pass
   const late = short(
     page('late-gif', `<script>setTimeout(()=>{const i=new Image();i.src='${gif}?late';i.style.cssText='width:60px;height:60px';document.body.append(i)},500)</script>`),

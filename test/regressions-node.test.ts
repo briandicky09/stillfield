@@ -21,6 +21,35 @@ const noShell = process.platform === 'win32' && 'needs a POSIX shell';
 const codes = (rep: { reasons: { code: string }[] }) => rep.reasons.map((x) => x.code).join(', ');
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex');
 
+test('--red-floor changes detection of dark red flashes in a video', () => {
+  const raw = join(OUT, 'dark-red.rgb');
+  const input = join(OUT, 'dark-red.mp4');
+  // Alternate black and dark red, like the GIF regression. Encode losslessly so the
+  // video pixels stay below the default red floor but above a floor of zero.
+  const frames = Buffer.alloc(16 * 16 * 3 * 12);
+  for (let i = 1; i < 12; i += 2) {
+    for (let p = i * 16 * 16 * 3; p < (i + 1) * 16 * 16 * 3; p += 3) frames[p] = 16;
+  }
+  writeFileSync(raw, frames);
+  ff('-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '16x16', '-r', '10', '-i', raw,
+    '-c:v', 'libx264rgb', '-qp', '0', input);
+
+  const normal = runCli([input, '--area', 'frame', '--json']);
+  assert.equal(normal.code, 0, normal.stderr);
+  const before = JSON.parse(normal.stdout);
+  assert.equal(before.complete, true);
+  assert.equal(before.wcag231, 'pass');
+  assert.equal(before.red.maxFlashesPerSecond, 0);
+
+  const lowered = runCli([input, '--area', 'frame', '--red-floor', '0', '--json']);
+  assert.equal(lowered.code, 1, lowered.stderr);
+  const after = JSON.parse(lowered.stdout);
+  assert.equal(after.complete, true);
+  assert.equal(after.wcag231, 'fail');
+  assert.equal(after.red.maxFlashesPerSecond, 5);
+  assert.equal(after.general.maxFlashesPerSecond, 0);
+});
+
 test('a variable frame rate video that holds its last frame for 4 s is read in full, not truncated', () => {
   // 60 frames at 30 fps, then the last frame's own duration set to 4 s (as screen recorders write a final hold)
   const cfr = join(OUT, 'vfr-base.mp4');
@@ -34,6 +63,13 @@ test('a variable frame rate video that holds its last frame for 4 s is read in f
   assert.equal(rep.media.duration, 5.967);
   assert.equal(rep.media.fps, 10.056);
   assert.equal(r.code, 0, r.stderr);
+  const longer = runCli([held, '--json', '--max-seconds', '10']);
+  assert.equal(longer.code, 0, longer.stderr + longer.stdout.slice(0, 300));
+  assert.deepEqual(JSON.parse(longer.stdout), rep);
+  const shorter = runCli([held, '--json', '--max-seconds', '1']);
+  assert.equal(shorter.code, 2, shorter.stderr);
+  assert.equal(JSON.parse(shorter.stdout).complete, false);
+  assert.ok(JSON.parse(shorter.stdout).reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /length limit/.test(x.message)));
   // and the same file cut in half is still caught
   const cut = join(OUT, 'vfr-held-cut.mp4');
   ff('-i', held, '-c', 'copy', '-movflags', '+faststart', join(OUT, 'vfr-held-fs.mp4'));
@@ -193,6 +229,10 @@ for (const tc of unusualStartCases) {
     assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
     const screened = JSON.parse(screenRun.stdout);
     assert.equal(screened.complete, true, codes(screened));
+    // An unused length limit must keep the same final frame hold, including on older ffmpeg demuxers.
+    const capped = runCli([input, '--json', '--max-seconds', '20']);
+    assert.equal(capped.code, 0, capped.stdout.slice(0, 400) + capped.stderr);
+    assert.deepEqual(JSON.parse(capped.stdout), screened);
 
     const run = runCli([input, '--fix', '--fix-out', output, '--json']);
     assert.equal(run.code, 0, run.stdout.slice(0, 400) + run.stderr);
