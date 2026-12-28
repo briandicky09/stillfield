@@ -86,6 +86,7 @@ test('the cut check does not hang on the frame rate, and never walks a WebM', as
     const elst = full('elst', u32(1, 1000, 0, 0x00010001)); // a speed change: the rate reader refuses it
     const stbl = box(
       'stbl',
+      full('stsd', u32(1), box('avc1', u32(0, 1), Buffer.alloc(70))),
       full('stts', u32(1, 10, 40)),
       full('stsc', u32(1, 1, 10, 1)), // one chunk holding all 10 samples
       full('stsz', u32(100, 10)), // 100 bytes each
