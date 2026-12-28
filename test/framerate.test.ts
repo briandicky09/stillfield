@@ -1066,6 +1066,20 @@ test('fragmented MP4: an odd sidx box says nothing, even when a lenient read wou
   assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [paddedBox] })])), null);
 });
 
+test('fragmented MP4: a sidx without references says nothing, whatever its first_offset', async () => {
+  // reference_count 0: the box indexes no material, and first_offset is the distance to the first
+  // byte of the indexed material, so it points at nothing. A nonzero first_offset must not reach
+  // past the end of a whole file and call it cut.
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  for (const sidx of [fragSidx(0, 1000, []), fragSidx(1, 1000, [])]) {
+    const whole = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [sidx] });
+    assert.equal(await mp4CutShort(new Blob([whole])), null);
+  }
+  // A sidx that does list a segment past the end still proves a cut: the check stays as loud.
+  const listed = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, moof.length + 1]])] });
+  assert.equal(await mp4CutShort(new Blob([listed])), 'cut');
+});
+
 test('fragmented MP4: more than 100,000 moof boxes give no rate, keeping the old behaviour', async () => {
   // A degenerate file with a fragment per sample: 100,001 moof boxes, one sample each at the trex
   // default duration. Reading them all would serialize hundreds of thousands of small reads before
