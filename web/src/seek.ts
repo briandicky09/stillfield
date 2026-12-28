@@ -53,6 +53,11 @@ export class FrameReader {
     return this.frames.at[frame] + this.zero;
   }
 
+  private middle(frame: number): number {
+    const next = frame + 1 < this.frames.at.length ? this.start(frame + 1) : this.end;
+    return Math.min(this.end, Math.max(0, (this.start(frame) + next) / 2));
+  }
+
   /** The last frame that starts at or before a time. */
   frameAt(time: number): number {
     let lo = 0, hi = this.frames.at.length;
@@ -95,11 +100,10 @@ export class FrameReader {
     const time = await this.seek(0);
     if (time !== null && Math.abs(time - at[from]) > SLACK && Math.abs(time) <= SLACK) this.zero = -at[from];
     this.name(time);
-    const middle = (frame: number) => Math.min(this.end, Math.max(0, (this.start(frame) + this.start(frame + 1)) / 2));
     if (this.named && to - from > 1) {
       // WebKit names the first frame by the clock of the file, but seeks on one that starts with that frame.
-      if (this.start(from) > SLACK && this.name(await this.seek(middle(from))) !== from) return false;
-      if (to - from > 2) await this.show(middle(from + 1), from + 1);
+      if (this.start(from) > SLACK && this.name(await this.seek(this.middle(from))) !== from) return false;
+      if (to - from > 2) await this.show(this.middle(from + 1), from + 1);
       this.read.clear();
       this.wanted = -1;
     }
@@ -130,8 +134,9 @@ export class FrameReader {
       const t = i / fps;
       const target = t + Math.min(this.end - t, 1 / fps) / 2;
       const frame = this.frameAt(target);
-      // A frame that is known to be up needs no second look.
-      if (!this.named || frame !== shots.at(-1)?.frame) shots.push({ t, target, frame });
+      // A frame that can be found by name needs no second look, and is found best from its middle.
+      if (!this.named) shots.push({ t, target, frame });
+      else if (frame !== shots.at(-1)?.frame) shots.push({ t, target: this.middle(frame), frame });
     }
     const last = this.frames.to - 1;
     const t = this.start(last);
@@ -168,9 +173,10 @@ export class FrameReader {
     let time = target;
     let lo = frame ? Math.min(target, this.start(frame - 1)) : 0;
     let hi = Infinity;
-    let step = Math.max(1e-4, (target - start) / 2);
+    const half = Math.max(0, this.middle(frame) - start);
+    let step = Math.max(1e-4, half / 2);
     // Frames can be reached from a stretch about as long as the time since the frame before.
-    const enough = Math.max(SLACK, Math.min(target - start, frame ? start - this.start(frame - 1) : Infinity) / 8);
+    const enough = Math.max(SLACK, Math.min(half, frame ? start - this.start(frame - 1) : Infinity) / 8);
     while (shown !== frame) {
       if (shown < 0 || this.spare <= 0) return false;
       if (shown < frame) lo = time;
