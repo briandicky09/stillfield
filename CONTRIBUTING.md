@@ -21,9 +21,9 @@ npm run build
 npm test
 ```
 
-This runs the whole suite (296 tests). Some tests need ffmpeg and the Chromium build from `npx playwright-core install chromium`; without them those tests are skipped. On a clean GitHub Linux runner (ubuntu-24.04) the full suite takes about 8 minutes and all tests pass. On Windows it takes about 13 minutes and 4 tests fail; the project's own CI runs only on Linux.
+This runs the whole suite. Some tests need ffmpeg and the Chromium build from `npx playwright-core install chromium`; without them those tests are skipped. On a clean GitHub Linux runner (ubuntu-24.04) the full suite takes about 8 minutes and all tests pass. On Windows it takes about 13 minutes and a few tests fail there; the project's own checks run only on Linux.
 
-Note: the pinned `playwright-core` does not support ubuntu-26.04, which is what the `ubuntu-latest` label currently points to. Use ubuntu-24.04 or install a newer `playwright-core` for the browser tests.
+The pinned `playwright-core` does not support Ubuntu 26.04 yet. Use Ubuntu 24.04 for the browser tests.
 
 For a faster check of the core colour and analysis code only:
 
