@@ -34,6 +34,13 @@ test('a variable frame rate video that holds its last frame for 4 s is read in f
   assert.equal(rep.media.duration, 5.967);
   assert.equal(rep.media.fps, 10.056);
   assert.equal(r.code, 0, r.stderr);
+  const longer = runCli([held, '--json', '--max-seconds', '10']);
+  assert.equal(longer.code, 0, longer.stderr + longer.stdout.slice(0, 300));
+  assert.deepEqual(JSON.parse(longer.stdout), rep);
+  const shorter = runCli([held, '--json', '--max-seconds', '1']);
+  assert.equal(shorter.code, 2, shorter.stderr);
+  assert.equal(JSON.parse(shorter.stdout).complete, false);
+  assert.ok(JSON.parse(shorter.stdout).reasons.some((x: { code: string; message: string }) => x.code === 'incomplete' && /length limit/.test(x.message)));
   // and the same file cut in half is still caught
   const cut = join(OUT, 'vfr-held-cut.mp4');
   ff('-i', held, '-c', 'copy', '-movflags', '+faststart', join(OUT, 'vfr-held-fs.mp4'));
@@ -193,6 +200,10 @@ for (const tc of unusualStartCases) {
     assert.equal(screenRun.code, 0, screenRun.stdout.slice(0, 400) + screenRun.stderr);
     const screened = JSON.parse(screenRun.stdout);
     assert.equal(screened.complete, true, codes(screened));
+    // An unused length limit must keep the same final frame hold, including on older ffmpeg demuxers.
+    const capped = runCli([input, '--json', '--max-seconds', '20']);
+    assert.equal(capped.code, 0, capped.stdout.slice(0, 400) + capped.stderr);
+    assert.deepEqual(JSON.parse(capped.stdout), screened);
 
     const run = runCli([input, '--fix', '--fix-out', output, '--json']);
     assert.equal(run.code, 0, run.stdout.slice(0, 400) + run.stderr);
