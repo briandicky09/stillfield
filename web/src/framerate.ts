@@ -449,8 +449,8 @@ function externalRef(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box): boolean
     if (!entry || entry.end - entry.start < 8) return false;
     const ref = refs[u16(moov, entry.start + 6) - 1];
     if (!ref || ref.end - ref.start < 4) return false;
-    // Only a url entry with the self-reference flag set names data inside this file.
-    if (ref.type !== 'url ' || !(u32(moov, ref.start) & 1)) return true;
+    // The self-reference flag names data inside this file. QuickTime writers set it on an alis entry, not only on url.
+    if (!(u32(moov, ref.start) & 1)) return true;
   }
   return false;
 }

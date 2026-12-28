@@ -338,8 +338,8 @@ const cutDesc = (kind: string, ref: number) => {
   return cutBox(kind === 'soun' ? 'mp4a' : 'avc1', payload);
 };
 
-/** A dref url entry: its flags say whether the data is inside this file. */
-const cutUrl = (self: boolean) => cutBox('url ', cutU32(self ? 1 : 0));
+/** A dref entry: its flags say whether the data is inside this file. */
+const cutUrl = (self: boolean, type = 'url ') => cutBox(type, cutU32(self ? 1 : 0));
 
 /** One track: handler `kind`, one sample description, optional dinf/dref entries, `chunks` stco offsets, and
  *  sample `sizes` in stsz, or in stz2 at `field` bits each. `stbl` false leaves out the sample table, `stco`
@@ -402,6 +402,10 @@ test('a data reference into another file makes the cut answer unknown, never a c
   // A self-contained reference, or no dref at all, keeps the answer the offsets give.
   assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true)], past)], 100)])), 'cut');
   assert.equal(await mp4CutShort(new Blob([cutFile(() => [track(undefined, past)], 100)])), 'cut');
+  // QuickTime writes its own files with an alis entry that has the same flag.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true, 'alis')], past)], 100)])), 'cut');
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(true, 'alis')], at)], 2000)])), 'whole');
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(false, 'alis')], past)], 100)])), null);
   // Offsets inside the file prove nothing either when the reference points elsewhere.
   assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(false)], at)], 2000)])), null);
   // An external track cannot turn a healthy self-contained track into a cut.
