@@ -137,7 +137,7 @@ test('a short burst of fast frames in a variable frame rate MP4 sets the fastest
 });
 
 /** The movie box of an MP4 with one video track, from its frame durations in milliseconds and any display offsets. */
-function movie(durations: number[], offsets?: number[], color?: { primaries: number; transfer: number }): Uint8Array {
+function movie(durations: number[], offsets?: number[], timescale = 1000, listed = durations.length, color?: { primaries: number; transfer: number }): Uint8Array {
   const u32 = (...v: number[]) => {
     const b = Buffer.alloc(v.length * 4);
     v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
@@ -150,18 +150,19 @@ function movie(durations: number[], offsets?: number[], color?: { primaries: num
   };
   const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
   const stts = box('stts', u32(0, durations.length, ...durations.flatMap((d) => [1, d])));
+  const stsz = box('stsz', u32(0, 1, listed));
   const ctts = offsets ? [box('ctts', u32(0, offsets.length, ...offsets.flatMap((d) => [1, d])))] : [];
   const stsd = color
     ? [box('stsd', u32(0, 1), box('avc1', Buffer.alloc(78), box('colr', Buffer.from('nclx'), u16(color.primaries, color.transfer, 9), Buffer.from([0]))))]
     : [];
-  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...stsd, ...ctts))));
+  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, timescale, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...stsd, ...ctts, stsz))));
 }
 
 test('HDR color metadata is read from synthetic MP4 and WebM containers', async () => {
-  const pq = mp4Rate(movie(new Array(48).fill(40), undefined, { primaries: 9, transfer: 16 }));
+  const pq = mp4Rate(movie(new Array(48).fill(40), undefined, 1000, 48, { primaries: 9, transfer: 16 }));
   assert.equal(pq?.primaries, 'bt2020');
   assert.equal(pq?.transfer, 'smpte2084');
-  const hlg = mp4Rate(movie(new Array(48).fill(40), undefined, { primaries: 9, transfer: 18 }));
+  const hlg = mp4Rate(movie(new Array(48).fill(40), undefined, 1000, 48, { primaries: 9, transfer: 18 }));
   assert.equal(hlg?.transfer, 'arib-std-b67');
 
   const size = (length: number) => {
@@ -270,7 +271,9 @@ test('unusual display offsets do not hide the rate', () => {
   const steady = Array(60).fill(20);
   const read = (offsets: number[], durations = steady) => mp4Rate(movie(durations, offsets));
   // QuickTime files have negative offsets in version 0, which calls them unsigned.
-  assert.deepEqual(read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3])), { fps: 50, maxFps: 50, container: 'mp4' });
+  const { frames, ...rate } = read(Array.from({ length: 60 }, (_, i) => [0, 20, -20][i % 3]))!;
+  assert.deepEqual(rate, { fps: 50, maxFps: 50, container: 'mp4' });
+  assert.equal(frames?.to, 60);
   // Frames without an offset are shown at their decode time.
   for (const some of [[], [0, 0, 0]]) assert.equal(read(some)?.maxFps, 50);
   // Two frames at one time show as one, and a frame without a duration shifts no other.
@@ -322,6 +325,56 @@ test('a video that starts after its sound keeps its rate', async () => {
   data.writeInt32BE(0, edit + (data[edit + 4] === 1 ? 24 : 16));
   if (data[edit + 4] === 1) data.writeInt32BE(0, edit + 20);
   assert.equal(await detectFrameRate(new Blob([data])), null);
+});
+
+const round = (times?: Float64Array) => Array.from(times ?? [], (t) => Math.round(t * 1e4) / 1e4);
+
+test('the time of every MP4 frame is read, in the order shown', () => {
+  assert.deepEqual(round(mp4Rate(movie([50, 80, 20, 40]))!.frames?.at), [0, 0.05, 0.13, 0.15]);
+  // B frames are stored out of order: shown at 40, 160, 80 and 120 ms.
+  assert.deepEqual(round(mp4Rate(movie([40, 40, 40, 40], [40, 120, 0, 0]))!.frames?.at), [0.04, 0.08, 0.12, 0.16]);
+  assert.equal(mp4Rate(movie([1, 1, 1], undefined, 120))!.frames?.at[1], 1 / 120);
+  // A list that does not cover every picture in the file proves nothing about the others.
+  assert.equal(mp4Rate(movie([40, 40, 40], undefined, 1000, 4))!.frames, null);
+});
+
+test('an edit list moves the times and says which frames it leaves out', async () => {
+  const base = make('times-edit.mp4', '25', ['-c:v', 'libx264', '-x264-params', 'bframes=2:b-adapt=0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000']);
+  const whole = (await detectFrameRate(await openAsBlob(base)))!.frames!;
+  assert.deepEqual(round(whole.at).slice(0, 3), [0, 0.04, 0.08]);
+  assert.deepEqual([whole.from, whole.to], [0, 50]);
+  const data = Buffer.from(await (await openAsBlob(base)).arrayBuffer());
+  const edit = data.indexOf('elst');
+  assert.equal(data.readUInt32BE(edit + 4), 0);
+  data.writeUInt32BE(1000, edit + 12); // one second is shown
+  data.writeInt32BE(data.readInt32BE(edit + 16) + 100, edit + 16); // from 100 ms, inside the third frame
+  const cut = (await detectFrameRate(new Blob([data])))!.frames!;
+  assert.deepEqual(round(cut.at).slice(0, 4), [-0.1, -0.06, -0.02, 0.02]);
+  assert.deepEqual([cut.from, cut.to], [3, 28]);
+});
+
+test('a WebM without a frame rate still gives the time of every frame', async () => {
+  const times = [0, 40, 70, 200];
+  const file = (extra: Buffer[] = []) => new Blob([
+    timedRgbHeader(2, 2), ...times.map((t) => Buffer.concat([timedRgbFrameHeader(12, t * 1000, 1000), Buffer.alloc(12)])), ...extra,
+  ]);
+  const rate = await detectFrameRate(file());
+  assert.deepEqual(round(rate?.frames?.at), [0, 0.04, 0.07, 0.2]);
+  assert.equal(rate?.maxFps, Infinity);
+  // What cannot be read could hold more frames.
+  assert.equal(await detectFrameRate(file([Buffer.alloc(16)])), null);
+});
+
+test('a VP8 picture that is never shown is not a frame to read', async () => {
+  const header = timedRgbHeader(2, 2, 0.04);
+  const name = Buffer.from('868e565f554e434f4d50524553534544', 'hex'); // CodecID V_UNCOMPRESSED
+  const at = header.indexOf(name);
+  assert.ok(at > 0);
+  // The same length again: CodecID V_VP8, then an element to skip.
+  header.set(Buffer.concat([Buffer.from('8685565f565038ec87', 'hex'), Buffer.alloc(7)]), at);
+  const frame = (ms: number, first: number) => Buffer.concat([timedRgbFrameHeader(12, ms * 1000, 1000), Buffer.from([first]), Buffer.alloc(11)]);
+  const rate = await detectFrameRate(new Blob([header, frame(0, 0x10), frame(40, 0x11), frame(41, 0x01), frame(80, 0x11)]));
+  assert.deepEqual(round(rate?.frames?.at), [0, 0.04, 0.08]);
 });
 
 // Synthetic MP4 builders for the cut-check tests below: every box is written by hand, no ffmpeg needed.

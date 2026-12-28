@@ -1,7 +1,7 @@
 // Analysis worker: screens frames, runs the reduced flash filter on the same frames and screens its output,
 // keeps small still frames and per cell flash counts at the worst moments. Nothing leaves the browser.
 import { FlashAnalyzer, ReducedFlashFilter, CLIPS, generateClip } from '../../src/core/index.ts';
-import type { AreaRule, Report } from '../../src/core/index.ts';
+import type { AreaRule, Reason, Report } from '../../src/core/index.ts';
 import type { FieldSnapshot, Still, ToWorker, FromWorker } from './protocol.ts';
 
 const THUMB_EDGE = 320;
@@ -49,12 +49,16 @@ class Job {
     };
     this.before = new FlashAnalyzer(base);
     this.after = new FlashAnalyzer(base);
-    for (const r of m.reasons ?? []) {
+    this.addReasons(m.reasons);
+    this.filter = new ReducedFlashFilter({ ...base, format: m.format });
+    this.limit = this.before.areaLimit;
+  }
+
+  addReasons(reasons: Reason[] = []): void {
+    for (const r of reasons) {
       this.before.addReason(r);
       this.after.addReason(r);
     }
-    this.filter = new ReducedFlashFilter({ ...base, format: m.format });
-    this.limit = this.before.areaLimit;
   }
 
   thumb(data: Uint8Array | Uint8ClampedArray): Uint8ClampedArray {
@@ -189,6 +193,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       job.push(new Uint8ClampedArray(m.data), m.t);
       if (job.before.frames % 15 === 0) post({ type: 'progress', frames: job.before.frames, t: m.t });
     } else if (m.type === 'end') {
+      if (job) {
+        job.before.opts.sampled = job.after.opts.sampled = m.sampled ?? job.before.opts.sampled;
+        job.addReasons(m.reasons);
+      }
       done(m.endTime);
     } else if (m.type === 'synthetic') {
       const spec = CLIPS.find((c) => c.name === m.name);

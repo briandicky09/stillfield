@@ -42,7 +42,7 @@ npx playwright-core install chromium   # only for screening web pages
 `npm link` writes into npm's global folder. If it answers EACCES on Linux, either use the `node` form above or first
 choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
 
-The commands below write `stillfield` for either form.
+The commands below use `stillfield`. If you did not run `npm link`, replace it with `node src/cli.ts`.
 
 ## Use
 
@@ -160,7 +160,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
 
 ### Proof
 
-- `npm test` runs about 190 tests (unit, end to end, browser). It takes several minutes and needs ffmpeg and the
+- `npm test` runs about 350 tests (unit, end to end, browser). It takes several minutes and needs ffmpeg and the
   Chromium build from the install step; `npm run test:unit` needs only Chromium. They cover colour maths against hand
   computed values, 23 synthetic clips, 21 with known answers and 2 for characterisation (full screen 2 and 4 flashes
   a second, small area, saturated red at constant luminance, red starting from an in between pink, smooth red fades,
@@ -191,9 +191,13 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files
   directly). It checks up to 200 images and names the rest. It reads local images only for a local page and only
   from the folder of the page given. Page sampling can read half a flash high or low.
-- The web page reads the video's frame rate from the MP4 or WebM file and samples every frame by seeking, up to
-  60 fps and 300 s; it warns when the rate is unknown or higher, or the video is longer. The command line reads every
-  frame with its own timestamps.
+- The web page reads the time of every frame from the MP4 or WebM file and seeks to each one, up to 300 s and 20,000
+  frames. In Chrome and other Chromium browsers it checks which frame each seek showed and warns with the number of
+  frames that were not read or could not be checked. When frames are hard to reach, this can take
+  two to three times as many seeks. Firefox and WebKit do not say which frame they show; there it warns when the frame
+  rate is unknown or, at its fastest, above 60 fps or above the typical rate. It samples at an even rate, up to 60 fps, when the
+  file does not list its frames, when it has too many, or when you choose a rate. A longer video gets a warning too.
+  The command line reads every frame with its own timestamps.
 - Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast
   over enough of the frame to fail if shown full screen, and asks for a screen at the size it is shown.

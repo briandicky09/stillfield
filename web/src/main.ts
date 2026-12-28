@@ -7,11 +7,12 @@ import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
 import { detectFrameRate, mp4CutShort, type CutShort } from './framerate.ts';
 import { ownRateText } from './messages.ts';
+import { FrameReader } from './seek.ts';
 import type { Reason } from '../../src/core/index.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const MAX_SECONDS = 300;
-/** Fastest rate the page samples a video at (each sample is one seek). */
+/** Fastest rate the page samples a video at when it cannot read every frame (each sample is one seek). */
 const MAX_SAMPLE_FPS = 60;
 const REFERENCE = { width: 1024, height: 768 };
 
@@ -150,6 +151,15 @@ function post(w: Worker, m: ToWorker, transfer: Transferable[] = []): void {
   w.postMessage(m, transfer);
 }
 
+/** The frame a video shows now, with its time, or null when this browser cannot give it. */
+function shownFrame(v: HTMLVideoElement): VideoFrame | null {
+  try {
+    return new VideoFrame(v);
+  } catch {
+    return null;
+  }
+}
+
 /** What the page says about a file whose own metadata points past its end: firm when the frame tables prove it, narrow when only a box header does. */
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
@@ -226,12 +236,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     if (!W || !H) throw new Error('The file has no video picture.');
     // A WebM from MediaRecorder has no length in its header (duration Infinity); seeking far past the end makes the
     // browser read to the end and find it. Then back to the start.
+    const seekTo = (t: number) => {
+      v.currentTime = t;
+      return waitFor('seeked');
+    };
     let duration = v.duration;
     if (!Number.isFinite(duration)) {
-      const seekTo = (t: number) => {
-        v.currentTime = t;
-        return waitFor('seeked');
-      };
       try {
         await seekTo(1e101);
         duration = v.duration;
@@ -241,34 +251,53 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         await throwIfUnreadable(blob, err);
       }
     }
-    const lengthKnown = Number.isFinite(duration) && duration > 0;
-    const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
-    // The page never plays the video, so it reads the frame rate from the container and samples at that rate.
+    // The page never plays the video, so it reads the time of every frame from the container and seeks to each of them.
+    // When it cannot, or another rate is chosen, it samples at an even rate.
     const rate = await detectFrameRate(blob);
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
     const cut = await mp4CutShort(blob);
     signal.throwIfAborted();
-    const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
+    const isCut = cut === 'cut' || cut === 'maybe';
+    // The list of a file that is cut short names frames that are not there: sample what can be read.
+    const frames = isCut ? null : rate?.frames;
+    if (frames && duration < MAX_SECONDS && frames.at[frames.to - 1] >= duration) {
+      // The length in the header can be too short. Chromium finds that out when it reads the end.
+      await seekTo(duration);
+      duration = v.duration;
+    }
+    const lengthKnown = Number.isFinite(duration) && duration > 0;
+    const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
+    const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
-    const reasons: Reason[] = [];
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
-    if (cut === 'cut' || cut === 'maybe') {
-      reasons.push({ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` });
-    }
-    if (!rate) {
-      reasons.push({
-        code: 'sample-rate',
-        level: 'warn',
-        message: `The video's frame rate could not be read from the file, so it was sampled at ${fps} fps by seeking; a video with more frames a second can hide flashing between the samples. ${cli}`,
-      });
-    } else if (rate.maxFps > fps * 1.001) {
-      reasons.push({
-        code: 'sample-rate',
-        level: 'warn',
-        message: `The video has ${ownRateText(rate)} but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
-      });
-    }
+    let reader = frames
+      ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
+          await seekTo(t);
+          const frame = shownFrame(v);
+          frame?.close();
+          return frame && frame.timestamp / 1e6;
+        })
+      : null;
+    if (!(await reader?.begin())) reader = null;
+    const every = (rate && s.fps === 'auto' && reader?.everyFrame(1 / rate.fps)) || [];
+    const shots = every.length ? every : reader?.evenly(fps);
+    /** What to say about frames that were or may have been missed. Known only after the last seek. */
+    const missedFrames = (): string | null => {
+      const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
+      if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
+      if (rate && missed) {
+        const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
+        return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
+      }
+      // Without the browser's word for every frame, go by the frame rate.
+      if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
+      const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
+      if (!rate || !Number.isFinite(rate.maxFps)) return `The video's frame rate could not be read from the file, ${how}; a video with more frames a second can hide flashing between the samples. ${cli}`;
+      return `The video has ${ownRateText(rate)} ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
+    };
+    const reasons: Reason[] = [];
+    if (isCut) reasons.push({ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` });
     if (!lengthKnown) {
       reasons.push({
         code: 'incomplete',
@@ -292,7 +321,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const canvas = new OffscreenCanvas(fw, fh);
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const notes = [
-      `Decoded by this browser and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
+      `Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
     if (rate?.transfer === 'smpte2084' || rate?.transfer === 'arib-std-b67') {
       const plain = rate.transfer === 'smpte2084' ? 'PQ' : 'HLG';
@@ -304,40 +333,58 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     runJob(signal, async (w) => {
       try {
-        post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
+        post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, reasons });
         // The final picture can be shorter than a sampling interval.
-        const n = Math.max(1, Math.ceil(total * fps - 1e-6));
+        const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
+        let sent = 0;
         let endTime: number | undefined = lengthKnown ? total : undefined;
-        let screened = 0;
-        for (let i = 0; i < n; i++) {
+        read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
-          const t = i / fps;
-          const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
-          if (t >= end) break;
-          const target = t + Math.min(end - t, 1 / fps) / 2;
-          try {
-            v.currentTime = target;
-            await waitFor('seeked');
-          } catch (err) {
-            if (signal.aborted) return;
-            if (cut !== 'cut' && cut !== 'maybe') throw err;
-            // A file known to be cut short can refuse seeks past its readable part: keep what decoded and
-            // end the report there. Nothing decoded at all is a refusal, not a report.
-            if (!screened) await throwIfUnreadable(blob, err);
-            endTime = t;
-            break;
+          let t = i / fps;
+          let target: number;
+          if (shots) ({ t, target } = shots[i]);
+          else {
+            const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
+            if (t >= end) break;
+            target = t + Math.min(end - t, 1 / fps) / 2;
           }
-          if (signal.aborted) return;
-          // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
-          // as for GIFs, not from the frame before.
-          ctx.fillStyle = '#fff';
-          ctx.fillRect(0, 0, fw, fh);
-          ctx.drawImage(v, 0, 0, fw, fh);
+          let found = false;
+          let right = false;
+          for (let tries = 5; tries && !right; tries--) {
+            try {
+              if (reader && shots) found = await reader.show(target, shots[i].frame);
+              else await seekTo(target);
+            } catch (err) {
+              if (signal.aborted) return;
+              if (!isCut) throw err;
+              // A file known to be cut short can refuse seeks past its readable part: keep what decoded and
+              // end the report there. Nothing decoded at all is a refusal, not a report.
+              if (!sent) await throwIfUnreadable(blob, err);
+              endTime = t;
+              break read;
+            }
+            if (signal.aborted) return;
+            // The video can move on to another frame at any moment, so the time and the picture come from one object.
+            const frame = found ? shownFrame(v) : null;
+            // Some versions give a rotated video unrotated frames. The size can also change in the middle of a video.
+            const upright = frame?.displayWidth === v.videoWidth && frame.displayHeight === v.videoHeight;
+            // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
+            // as for GIFs, not from the frame before.
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, fw, fh);
+            ctx.drawImage(upright ? frame : v, 0, 0, fw, fh);
+            const time = upright ? frame.timestamp / 1e6 : null;
+            frame?.close();
+            right = !found || reader!.drawn(time);
+          }
+          // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
+          if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
-          screened++;
+          sent++;
         }
-        post(w, { type: 'end', endTime });
+        const message = missedFrames();
+        post(w, { type: 'end', endTime, sampled: message !== null, reasons: message ? [{ code: 'sample-rate', level: 'warn', message }] : [] });
       } finally {
         if (!signal.aborted) release();
       }
