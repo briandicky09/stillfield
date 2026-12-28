@@ -252,7 +252,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     /** What to say about frames that were or may have been missed. Known only after the last seek. */
     const missedFrames = (): string | null => {
       const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
-      if (reader?.unchecked) return `This browser stopped saying which frame it shows, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
+      if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
       if (rate && missed) {
         const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
         return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;

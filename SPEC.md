@@ -291,8 +291,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   (`VideoFrame.timestamp`): the page seeks again until it is the right one, and a `sample-rate` warning counts the
   frames that never came up, share their time with another, or fell between the samples of a rate chosen by hand.
   A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
-  for each frame; from then on a frame gets one more try. When a browser stops naming frames after it named at least two,
-  a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page
+  for each frame; from then on a frame gets one more try. When five tries in a row
+  end with a frame not found or a time that no frame has, in a browser that named at least two frames, the page stops
+  checking, asks for the other frames as they come, and a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page
   counts only the frames it never asked for. There, and for a trimmed file, it otherwise goes by the frame rate, as it does when it samples at an even rate of up to
   60 fps because the times are missing, damaged or too many, or because the browser does not say how it places a file that
   starts late or is trimmed: it warns when the

@@ -102,7 +102,8 @@ test('an even rate also reads a last frame that is shorter than its samples', ()
   const at = steady(24, 72);
   const reader = new FrameReader({ at, from: 0, to: 72 }, at[71] + 0.001, true, async () => null);
   const shots = reader.evenly(30);
-  assert.deepEqual([shots.length, shots.at(-1)!.frame, shots.at(-1)!.t], [90, 71, at[71]]);
+  // Samples that would only see the same frame again are left out.
+  assert.deepEqual([shots.length, shots.at(-1)!.frame, shots.at(-1)!.t], [72, 71, at[71]]);
   assert.equal(new Set(shots.map((s) => s.frame)).size, 72);
 });
 
@@ -153,6 +154,16 @@ test('one frame with a time that is not in the file is counted, and the others a
   const r = await readAll(at, 2, (t) => due(at, t), (f) => us(at[f]) + (f === 20 ? 0.001 : 0));
   assert.equal(r.reader.named, true);
   assert.deepEqual(r.reader.unread(), { count: 60, missed: 1 });
+});
+
+test('when no frame can be found any more, the others are asked for without a check', async () => {
+  const at = steady(30, 60);
+  // From frame 20 on the browser shows the first or the last frame, whatever it is asked for.
+  const astray = (t: number) => (due(at, t) < 20 ? due(at, t) : due(at, t) % 2 ? 59 : 0);
+  const r = await readAll(at, 2, astray, (f) => us(at[f]));
+  assert.equal(r.reader.named, false);
+  assert.equal(r.reader.unchecked, 40);
+  assert.ok(r.seeks < 200, `${r.seeks} seeks`);
 });
 
 test('trying again comes to an end when many frames cannot be reached', async () => {

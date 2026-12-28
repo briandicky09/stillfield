@@ -8,8 +8,8 @@ import type { FrameTimes } from './framerate.ts';
 const MAX_FRAMES = 20_000;
 /** Seeks that may be spent on trying again, on top of one for each frame. After that a frame gets one more try. */
 const SPARE = 200;
-/** So many answers in a row that name no frame mean that the browser has stopped naming them. */
-const MAX_UNNAMED = 5;
+/** After so many failures in a row, frames not found or times that no frame has, the page stops checking. */
+const MAX_FAILED = 5;
 /** Browsers and this file both round to a microsecond. */
 const SLACK = 3e-6;
 /** Frames this close together cannot be told apart. */
@@ -26,9 +26,9 @@ export interface Shot {
 
 export class FrameReader {
   named = true;
-  /** Frames not yet confirmed when the browser stopped naming them after it had done so, or 0. */
+  /** Frames not yet confirmed when a browser that had named frames stopped doing so, or 0. */
   unchecked = 0;
-  private unnamed = 0;
+  private failed = 0;
   /** Added to a frame's time to get the time on the browser's clock. */
   private zero = 0;
   private wanted = -1;
@@ -73,14 +73,16 @@ export class FrameReader {
         return frame;
       }
     }
-    this.unnamed++;
     // One confirmed frame proves nothing, because Firefox gives every frame the time of the first.
-    if (this.named && this.read.size < 2) this.named = false;
-    else if (this.named && this.unnamed >= MAX_UNNAMED) {
-      this.named = false;
-      this.unchecked = this.unread().missed;
-    }
+    if (this.read.size < 2) this.named = false;
+    else this.fail();
     return -1;
+  }
+
+  private fail(): void {
+    if (!this.named || ++this.failed < MAX_FAILED) return;
+    this.named = false;
+    if (this.read.size >= 2) this.unchecked = this.unread().missed;
   }
 
   /**
@@ -127,11 +129,13 @@ export class FrameReader {
     for (let i = 0; i < count; i++) {
       const t = i / fps;
       const target = t + Math.min(this.end - t, 1 / fps) / 2;
-      shots.push({ t, target, frame: this.frameAt(target) });
+      const frame = this.frameAt(target);
+      // A frame that is known to be up needs no second look.
+      if (!this.named || frame !== shots.at(-1)?.frame) shots.push({ t, target, frame });
     }
     const last = this.frames.to - 1;
     const t = this.start(last);
-    if (this.whole && last > shots[count - 1].frame && t <= this.end) shots.push({ t, target: (t + this.end) / 2, frame: last });
+    if (this.whole && last > shots.at(-1)!.frame && t <= this.end) shots.push({ t, target: (t + this.end) / 2, frame: last });
     this.spare = SPARE + shots.length;
     return shots;
   }
@@ -150,6 +154,7 @@ export class FrameReader {
       // A browser that gives every frame the same time does not name them.
       if (this.seen.size < 2) this.named = false;
     }
+    this.fail();
     if (!this.named) {
       this.read.add(frame);
       await this.seek(target);
@@ -182,7 +187,7 @@ export class FrameReader {
 
   /** Counts the frame as read when the picture that was drawn has its time. */
   drawn(time: number | null): boolean {
-    if (this.name(time) === this.wanted) this.unnamed = 0;
+    if (this.name(time) === this.wanted) this.failed = 0;
     else if (this.named) return false;
     this.read.add(this.wanted);
     return true;
