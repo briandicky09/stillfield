@@ -40,6 +40,17 @@ test('fragmented MP4 and unknown containers give no rate (the page then warns)',
   assert.equal(await detectFrameRate(new Blob([new Uint8Array(64)])), null);
 });
 
+test('an MP4 whose media box continues past the file end is marked as cut short', async () => {
+  const file = make('rate-cut-short.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  const whole = await detectFrameRate(new Blob([data]));
+  assert.ok(whole);
+  assert.notEqual(whole.truncated, true);
+  const cut = data.subarray(0, Math.floor(data.length * 0.95));
+  const partial = await detectFrameRate(new Blob([cut]));
+  assert.equal(partial?.truncated, true);
+});
+
 test('a short burst of fast frames in a variable frame rate MP4 sets the fastest rate', async () => {
   // 60 s at 30 fps with 12 frames at 60 fps after 10 s: under 1% of the frames, so a percentile missed it
   const base = make('rate-burst-base.mp4', '30', ['-t', '60', '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '600']);

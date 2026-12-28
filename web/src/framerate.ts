@@ -8,6 +8,8 @@ export interface FrameRate {
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
   maxFps: number;
   container: 'mp4' | 'webm';
+  /** True when a top level box declares data past the actual end of the file. */
+  truncated?: boolean;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -340,6 +342,7 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole
     let p = 0;
+    let rate: FrameRate | null = null;
     while (p + 8 <= blob.size) {
       const h = await bytes(blob, p, p + 16);
       let size = u32(h, 0);
@@ -350,13 +353,15 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
         head2 = 16;
       } else if (size === 0) size = blob.size - p;
       if (size < head2) return null;
+      if (p + size > blob.size) return rate ? { ...rate, truncated: true } : null;
       if (type === 'moov') {
         if (size > MAX_MOOV) return null;
-        return mp4Rate(await bytes(blob, p + head2, p + size));
+        rate = mp4Rate(await bytes(blob, p + head2, p + size));
+        if (!rate) return null;
       }
       p += size;
     }
-    return null;
+    return rate;
   } catch {
     return null;
   }

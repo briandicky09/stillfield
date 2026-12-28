@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { detectFrameRate } from './framerate.ts';
+import { detectFrameRate, type FrameRate } from './framerate.ts';
 import type { Reason } from '../../src/core/index.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -147,6 +147,12 @@ function post(w: Worker, m: ToWorker, transfer: Transferable[] = []): void {
   w.postMessage(m, transfer);
 }
 
+function throwIfCutShort(rate: FrameRate | null): void {
+  if (rate?.truncated) {
+    throw new Error('This file is cut short: its container declares media data past the end of the file. Screen it with the command line, which reports what part could be read.');
+  }
+}
+
 async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
   const s = settings();
   busy(name, 0, 'Reading video');
@@ -196,7 +202,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     v.addEventListener('error', error);
   });
   try {
-    await waitFor('loadeddata');
+    try {
+      await waitFor('loadeddata');
+    } catch (err) {
+      throwIfCutShort(await detectFrameRate(blob));
+      throw err;
+    }
     signal.throwIfAborted();
     const W = v.videoWidth;
     const H = v.videoHeight;
@@ -218,6 +229,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     // The page never plays the video, so it reads the frame rate from the container and samples at that rate.
     const rate = await detectFrameRate(blob);
     signal.throwIfAborted();
+    throwIfCutShort(rate);
     const fps = s.fps === 'auto' ? (rate ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const reasons: Reason[] = [];

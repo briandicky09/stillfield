@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from 'playwright-core';
 import { OUT, writeClip } from './helpers.ts';
@@ -29,6 +29,19 @@ test('a seek that never finishes stops screening with an error', async () => {
   `, 20000);
   assert.match(result.errors.join(' '), /timed out/i);
   assert.equal(result.rows, 0);
+});
+
+test('a video cut short is refused instead of reporting a pass', async () => {
+  const source = await writeClip('pass-full-2hz', '.mp4');
+  const fast = join(OUT, 'cut-short-faststart.mp4');
+  const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', source, '-c', 'copy', '-movflags', '+faststart', fast], { encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr);
+  const data = await readFile(fast);
+  const cut = join(OUT, 'cut-short.mp4');
+  await writeFile(cut, data.subarray(0, Math.floor(data.length * 0.95)));
+  const result = await dropFile(cut);
+  assert.equal(result.verdict, '');
+  assert.match(result.errors.join(' '), /cut short/);
 });
 
 test('a failing MP4 dropped on the page fails, and nothing is played', async () => {
