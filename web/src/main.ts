@@ -160,10 +160,10 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   }
 }
 
-/** What the page says about a file whose own metadata points past its end: firm when the frame tables prove it, narrow when only a box header does. */
+/** What the page says about a file whose own metadata points past its end: firm when its tables or segment index prove it, narrow when only a box header does. */
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
-    ? 'This file is cut short: its own frame tables point to media data past the end of the file, so the end could not be screened.'
+    ? 'This file is cut short: its own metadata points to media data past the end of the file, so the end could not be screened.'
     : 'This file may be cut short: its container declares data past the end of the file, but its frame tables could not be read to say which part is missing.';
 
 /** Refuses a file nothing could be decoded from, naming the cut short when the container proves it. */

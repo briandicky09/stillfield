@@ -321,6 +321,9 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
 const MAX_MOOF = 16 << 20;
 /** Same per-file sample limit as presentationTimes uses for stts/ctts. */
 const MAX_SAMPLES = 1_000_000;
+/** More moof boxes than this make a degenerate file (a fragment per frame over hours): reading them
+ *  all would serialize hundreds of thousands of small reads before any frame is screened. */
+const MAX_MOOF_BOXES = 100_000;
 
 /** Default sample values from a trex box, per track ID. */
 interface TrexDefault {
@@ -365,8 +368,8 @@ function readTfhd(b: Uint8Array, box: Box): TfhdInfo | null {
   const flags = (b[box.start + 1] << 16) | (b[box.start + 2] << 8) | b[box.start + 3];
   const id = u32(b, box.start + 4);
   let p = box.start + 8;
-  if (flags & 0x000001) p += 8; // base_data_offset
-  if (flags & 0x000002) p += 4; // sample_description_index
+  if (flags & 0x000001) { if (p + 8 > box.end) return null; p += 8; } // base_data_offset
+  if (flags & 0x000002) { if (p + 4 > box.end) return null; p += 4; } // sample_description_index
   const out: TfhdInfo = { trackId: id };
   if (flags & 0x000008) { if (p + 4 > box.end) return null; out.duration = u32(b, p); p += 4; }
   if (flags & 0x000010) { if (p + 4 > box.end) return null; out.size = u32(b, p); p += 4; }
@@ -416,12 +419,13 @@ function readTrun(b: Uint8Array, box: Box): TrunData | null {
   const out: TrunData = { count };
   if (hasDur) out.durations = [];
   if (hasCto) out.ctos = [];
-  // Sample fields are interleaved per sample: duration, size, flags, composition offset.
+  // Sample fields are interleaved per sample: duration, size, flags, composition offset. Every
+  // field, including the ones only skipped, is checked against the end of the box.
   for (let i = 0; i < count; i++) {
-    if (hasDur) { out.durations!.push(u32(b, p)); p += 4; }
-    if (hasSize) p += 4;
-    if (hasFlags) p += 4;
-    if (hasCto) { out.ctos!.push(version === 1 ? (u32(b, p) | 0) : u32(b, p)); p += 4; }
+    if (hasDur) { if (p + 4 > box.end) return null; out.durations!.push(u32(b, p)); p += 4; }
+    if (hasSize) { if (p + 4 > box.end) return null; p += 4; }
+    if (hasFlags) { if (p + 4 > box.end) return null; p += 4; }
+    if (hasCto) { if (p + 4 > box.end) return null; out.ctos!.push(version === 1 ? (u32(b, p) | 0) : u32(b, p)); p += 4; }
   }
   return out;
 }
@@ -790,6 +794,9 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
         fragmented = moov;
       } else if (type === 'moof') {
         moofRanges.push({ start: p + head2, end: p + size });
+        // Counted while walking, before any fragment is read: past the budget the old behaviour
+        // stays (no rate, even sampling and the warning) instead of minutes of small reads.
+        if (moofRanges.length > MAX_MOOF_BOXES) return null;
       }
       p += size;
     }
@@ -944,14 +951,42 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
   return any ? { end: maxEnd, unknown } : null;
 }
 
+/** The most a sidx box can hold: its header (32 bytes at most) and 65,535 references of 12 bytes. */
+const MAX_SIDX = 32 + 65_535 * 12;
+
+/**
+ * first_offset plus the sizes of the references of a sidx box, counted from the end of the box, or
+ * null when the box is odd in any way (a version above 1, fields or references that do not fit the
+ * box exactly, a nonzero reserved field). References of type media (0) and nested sidx (1) both
+ * count the same way, by size: they are consecutive segments starting first_offset bytes past the
+ * end of the sidx box.
+ */
+function sidxReach(b: Uint8Array, start: number, end: number): number | null {
+  const version = b[start];
+  if (version > 1) return null;
+  const wide = version === 1;
+  const head = wide ? 32 : 24;
+  if (end - start < head) return null;
+  const firstOffset = wide ? u64(b, start + 20) : u32(b, start + 16);
+  if (u16(b, start + (wide ? 28 : 20)) !== 0) return null; // reserved
+  const count = u16(b, start + (wide ? 30 : 22));
+  if (end - start !== head + count * 12) return null; // the references must fill the box exactly
+  let reach = firstOffset;
+  for (let i = 0; i < count; i++) {
+    // reference_type is the top bit of the first reference word: 0 media, 1 nested sidx.
+    reach += u32(b, start + head + i * 12) & 0x7fffffff;
+  }
+  return reach;
+}
+
 /**
  * What an MP4 or MOV file proves about its own end, independent of the frame rate, so fragmented files and
  * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
- * the end of the file; 'whole' when they show every referenced byte inside it and no track was left unverified,
- * so data a camera appended behind the video counts for nothing whatever it looks like; 'maybe' when no sample
- * table could be read but a top level box declares bytes past the end; null when the file is not MP4 or MOV
- * (WebM and Matroska are never walked) or nothing declares missing bytes. A recording stopped at a clean box
- * border is not provably cut and is never called it.
+ * the end of the file, or a top level sidx box lists segments reaching past it; 'whole' when they show every
+ * referenced byte inside it and no track was left unverified, so data a camera appended behind the video counts
+ * for nothing whatever it looks like; 'maybe' when no sample table could be read but a top level box declares
+ * bytes past the end; null when the file is not MP4 or MOV (WebM and Matroska are never walked) or nothing
+ * declares missing bytes. A recording stopped at a clean box border is not provably cut and is never called it.
  */
 export async function mp4CutShort(blob: Blob): Promise<CutShort> {
   try {
@@ -987,6 +1022,13 @@ export async function mp4CutShort(blob: Blob): Promise<CutShort> {
             if (!res.unknown) return 'whole';
           }
         }
+      } else if (type === 'sidx' && size - head2 <= MAX_SIDX) {
+        // A sidx box lists the segments after it with their sizes. When first_offset plus those sizes,
+        // counted from the end of the box, reach past the end of the file, the file itself proves bytes
+        // missing. Read strictly: anything odd in the box means no statement from it.
+        const sidx = await bytes(blob, p + head2, p + size);
+        const reach = sidxReach(sidx, 0, sidx.length);
+        if (reach !== null && p + size + reach > blob.size) return 'cut';
       }
       p += size;
     }
