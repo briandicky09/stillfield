@@ -15,7 +15,8 @@ export const css = (period: number) =>
 
 export const run = (file: string, extra: string[] = []) => {
   const r = runCli([file, '--json', '--duration', '3', '--settle', '0.2', '--fps', '30', ...extra]);
-  if (!r.stdout) throw new Error(r.stderr);
+  // When a page cannot be read, the list is empty and only stderr says why.
+  if (!r.stdout || r.stdout.trim() === '[]') throw new Error(r.stderr);
   return JSON.parse(r.stdout);
 };
 
