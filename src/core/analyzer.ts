@@ -928,7 +928,9 @@ export class FlashAnalyzer {
     if (extendedCount > 1) {
       // keep the reasons, they are per channel; nothing to merge
     }
-    if (frames > 1 && fps < 20) {
+    // A native rate note must not claim every frame when the source already says part was not screened.
+    const hasCoverageReason = this.extra.some((r) => COVERAGE_CODES.includes(r.code));
+    if (frames > 1 && fps < 20 && (this.opts.sampled || !hasCoverageReason)) {
       reasons.push(
         this.opts.sampled
           ? {

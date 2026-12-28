@@ -34,4 +34,5 @@ test('a video longer than the page screens says so as a warning, not a note', as
   const d = await dropFile(long, undefined, undefined, 300000);
   assert.equal(d.verdict, 'Warning', d.reasons);
   assert.match(d.reasons, /Only the first 300 s/);
+  assert.doesNotMatch(d.reasons, /every frame was screened/);
 });
