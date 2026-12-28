@@ -957,9 +957,9 @@ const MAX_SIDX = 32 + 65_535 * 12;
 /**
  * first_offset plus the sizes of the references of a sidx box, counted from the end of the box, or
  * null when the box is odd in any way (a version above 1, fields or references that do not fit the
- * box exactly, a nonzero reserved field). References of type media (0) and nested sidx (1) both
- * count the same way, by size: they are consecutive segments starting first_offset bytes past the
- * end of the sidx box.
+ * box exactly, a nonzero reserved field, no references at all). References of type media (0) and
+ * nested sidx (1) both count the same way, by size: they are consecutive segments starting
+ * first_offset bytes past the end of the sidx box.
  */
 function sidxReach(b: Uint8Array, start: number, end: number): number | null {
   const version = b[start];
@@ -970,6 +970,9 @@ function sidxReach(b: Uint8Array, start: number, end: number): number | null {
   const firstOffset = wide ? u64(b, start + 20) : u32(b, start + 16);
   if (u16(b, start + (wide ? 28 : 20)) !== 0) return null; // reserved
   const count = u16(b, start + (wide ? 30 : 22));
+  // No references, no indexed material: first_offset is the distance to the first byte of the
+  // indexed material, so with none it points at nothing and the box makes no statement.
+  if (!count) return null;
   if (end - start !== head + count * 12) return null; // the references must fill the box exactly
   let reach = firstOffset;
   for (let i = 0; i < count; i++) {
