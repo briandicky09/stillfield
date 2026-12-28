@@ -10,6 +10,7 @@ import { GifReader } from 'omggif';
 import type { Reason } from '../core/types.ts';
 import type { OpenOptions, Source } from './sources.ts';
 import { isApng } from './sources.ts';
+import { takePicture } from './screenshot.ts';
 
 /**
  * What image bytes are: `animated` (GIF with more than one frame, APNG, animated WebP, AVIF image sequence, an SVG
@@ -396,7 +397,7 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
         }, k * dtMs);
         const settled = await Promise.race([step.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 1500))]);
         if (!settled) timeouts++;
-        const png = PNG.sync.read(await page.screenshot({ type: 'png', animations: 'allow', caret: 'initial' }));
+        const png = PNG.sync.read(await takePicture(() => page.screenshot({ type: 'png', animations: 'allow', caret: 'initial' })));
         yield { data: new Uint8Array(png.data.buffer, png.data.byteOffset, png.data.length), t: k / fps };
       }
       // look again after the capture: content added while it ran counts as much as content there at the start
