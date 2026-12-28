@@ -54,9 +54,9 @@ const CLIPS: [string, string, number, string, number, string[], (i: number) => n
   ['240 fps', 'fast.mp4', 240, 'N*375', 90000, h264(90000), (i) => i / 240],
   ['holds from 20 to 150 ms in MP4', 'varied.mp4', 48, varied, 1000, plain(1000), (i) => startOf(i) / 1000],
   ['holds from 20 to 150 ms in WebM', 'varied.webm', 49, varied, 1000, vp9, (i) => startOf(i) / 1000],
-  ['a freeze of 10 s', 'freeze.mp4', 60, 'N*33+10000*gte(N,30)', 1000, h264(1000), (i) => (i * 33 + (i >= 30 ? 10000 : 0)) / 1000],
+  ['a freeze of 10 s', 'freeze.mp4', 60, 'N*33+10000*gte(N,30)', 1000, plain(1000), (i) => (i * 33 + (i >= 30 ? 10000 : 0)) / 1000],
   ['a WebM that starts late', 'late.webm', 60, 'N*40+700', 1000, vp9, (i) => (i * 40 + 700) / 1000],
-  ['an MP4 without an edit list', 'plain.mp4', 60, 'N*40', 1000, [...h264(1000), '-use_editlist', '0'], (i) => (i * 40 + 80) / 1000],
+  ['an MP4 without an edit list', 'plain.mp4', 60, 'N*40', 1000, [...h264(1000), '-sc_threshold', '0', '-use_editlist', '0'], (i) => (i * 40 + 80) / 1000],
   ['an MP4 that starts late and ends after the length in its header', 'delayed.mp4', 60, 'N*40', 1000, [...h264(1000), '-output_ts_offset', '0.2'], (i) => (i * 40 + 200) / 1000],
 ];
 

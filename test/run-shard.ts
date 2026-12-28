@@ -16,6 +16,8 @@ const SECONDS: Readonly<Record<string, number>> = {
   'analyzer.test.ts': 54,
   'url.test.ts': 52,
   'action.test.ts': 23,
+  'web-rounding.test.ts': 22,
+  'web-frames.test.ts': 18,
   'picture.test.ts': 15,
   'gif.test.ts': 12,
   'mcp.test.ts': 6,

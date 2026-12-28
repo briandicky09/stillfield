@@ -127,7 +127,7 @@ export class FrameReader {
   async show(target: number, frame: number): Promise<boolean> {
     this.wanted = frame;
     // Now and then a browser reports the seek done while the frame before it is still up, which can mislead one search.
-    for (let round = 0; this.named && round < 2; round++) {
+    for (let round = 0; this.named && round < 3; round++) {
       const time = await this.seek(target);
       if (await this.search(target, frame, this.name(time))) return true;
       // A browser that gives every frame the same time does not name them.
