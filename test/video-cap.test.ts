@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { screen, probe } from '../src/node/index.ts';
-import { OUT, runCli } from './helpers.ts';
+import { OUT, runCli, writeClip, writePngFolder } from './helpers.ts';
 
 test('a length limit cannot turn a live Matroska recording with a flashing tail into a complete pass', async () => {
   const file = join(OUT, 'no-duration.mkv');
@@ -67,4 +68,53 @@ test('the CLI rejects a length limit with --fix before reading the input', () =>
   const result = runCli(['unused.mp4', '--fix', '--max-seconds', '2']);
   assert.equal(result.code, 2, result.stderr);
   assert.match(result.stderr, /--max-seconds cannot be used with --fix/);
+});
+
+test('--max-seconds on a GIF says the whole file was screened, in text, JSON and SARIF', async () => {
+  const file = await writeClip('pass-full-2hz', '.gif');
+  const args = [file, '--display', 'native', '--max-seconds', '1'];
+
+  // JSON: the info reason is present and the verdict is unchanged
+  const capped = runCli([...args, '--json']);
+  assert.equal(capped.code, 0, capped.stderr);
+  const report = JSON.parse(capped.stdout);
+  assert.equal(report.complete, true);
+  const reason = report.reasons.find((r: { code: string }) => r.code === 'limit-not-applied');
+  assert.ok(reason, 'expected a limit-not-applied reason in JSON');
+  assert.equal(reason.level, 'info');
+  assert.match(reason.message, /whole file was screened/);
+
+  // The verdict is the same as without the limit
+  const uncapped = runCli([file, '--display', 'native', '--json']);
+  assert.equal(JSON.parse(uncapped.stdout).verdict, report.verdict);
+  assert.equal(JSON.parse(uncapped.stdout).wcag231, report.wcag231);
+
+  // Text: the reason appears in the output
+  const text = runCli(args);
+  assert.match(text.stdout, /whole file was screened/);
+
+  // SARIF: the reason appears as a result
+  const sarifFile = join(OUT, 'gif-cap.sarif');
+  const sarif = runCli([...args, '--sarif', sarifFile, '--json']);
+  assert.equal(sarif.code, 0, sarif.stderr);
+  const sarifJson = JSON.parse(readFileSync(sarifFile, 'utf8'));
+  const ruleIds = sarifJson.runs[0].results.map((r: { ruleId: string }) => r.ruleId);
+  assert.ok(ruleIds.includes('limit-not-applied'), 'expected limit-not-applied in SARIF results');
+});
+
+test('--max-seconds on a PNG sequence says the whole file was screened', async () => {
+  const dir = writePngFolder('pass-full-2hz');
+  const args = [dir, '--display', 'native', '--max-seconds', '1', '--json'];
+  const capped = runCli(args);
+  assert.equal(capped.code, 0, capped.stderr);
+  const report = JSON.parse(capped.stdout);
+  assert.equal(report.complete, true);
+  const reason = report.reasons.find((r: { code: string }) => r.code === 'limit-not-applied');
+  assert.ok(reason, 'expected a limit-not-applied reason for PNG sequence');
+  assert.equal(reason.level, 'info');
+  assert.match(reason.message, /whole file was screened/);
+
+  // The verdict is the same as without the limit
+  const uncapped = runCli([dir, '--display', 'native', '--json']);
+  assert.equal(JSON.parse(uncapped.stdout).verdict, report.verdict);
 });

@@ -38,6 +38,8 @@ let worker: Worker | null = null;
 let job = new AbortController();
 let current: Result | null = null;
 let selected = 0;
+/** Set by the drop handler when several files are dropped at once; added to the report notes and cleared. */
+let extraFilesNote = '';
 
 /** Ends the job on screen, its worker included, and returns the signal of the next one. */
 function newJob(): AbortSignal {
@@ -229,11 +231,19 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         message: `The video's frame rate could not be read from the file, so it was sampled at ${fps} fps by seeking; a video with more frames a second can hide flashing between the samples. ${cli}`,
       });
     } else if (rate.maxFps > fps * 1.001) {
-      const own = rate.maxFps > rate.fps * 1.001 ? `up to ${rate.maxFps.toFixed(2)}` : rate.fps.toFixed(2);
+      // A maxFps far above the typical rate is a container artifact (concatenated segments, edit
+      // lists), not a real frame rate. Show the typical rate marked as an average instead of an
+      // absurd number, so the page and the command line say the same thing.
+      const plausible = rate.maxFps <= rate.fps * 8;
+      const own = !plausible
+        ? `${rate.fps.toFixed(2)} on average (the rate varies)`
+        : rate.maxFps > rate.fps * 1.001
+          ? `up to ${rate.maxFps.toFixed(2)}`
+          : rate.fps.toFixed(2);
       reasons.push({
         code: 'sample-rate',
         level: 'warn',
-        message: `The video has ${own} frames a second (its frame rate) but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
+        message: `The video has ${own} frames a second but was sampled at ${fpsText} fps, so flashing between the samples can be missed. ${cli}`,
       });
     }
     if (!lengthKnown) {
@@ -261,6 +271,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const notes = [
       `Decoded by this browser and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
+    if (extraFilesNote) {
+      notes.push(extraFilesNote);
+      extraFilesNote = '';
+    }
     runJob(signal, async (w) => {
       try {
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });
@@ -310,6 +324,10 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   if (gif.loopCount !== null && gif.frames.length > 1) notes.push(`Screened while looping, ${total.toFixed(2)} s.`);
   if (gif.delayClamped) notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
   if (gif.transparent) notes.push('Transparent pixels were screened over white.');
+  if (extraFilesNote) {
+    notes.push(extraFilesNote);
+    extraFilesNote = '';
+  }
   const reasons: Reason[] = gif.truncated
     ? [{ code: 'incomplete', level: 'warn', message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.` }]
     : [];
@@ -574,6 +592,7 @@ function setup(): void {
   const file = $('file') as HTMLInputElement;
   file.addEventListener('change', () => {
     const f = file.files?.[0];
+    extraFilesNote = '';
     if (f) start(f, f.name);
     file.value = '';
   });
@@ -587,11 +606,16 @@ function setup(): void {
   document.body.addEventListener('dragleave', over(false));
   document.body.addEventListener('drop', (e) => {
     over(false)(e);
-    const f = e.dataTransfer?.files?.[0];
+    const files = e.dataTransfer?.files;
+    const f = files?.[0];
+    extraFilesNote = files && files.length > 1 && f
+      ? `Only the first of ${files.length} dropped files was screened: ${f.name}.`
+      : '';
     if (f) start(f, f.name);
   });
   $('url-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    extraFilesNote = '';
     const u = ($('url') as HTMLInputElement).value.trim();
     if (u) run((signal) => screenUrl(u, signal));
   });
@@ -621,6 +645,7 @@ function setup(): void {
   }).join('');
   list.querySelectorAll('button').forEach((b) =>
     b.addEventListener('click', () => {
+      extraFilesNote = '';
       list.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       const name = b.dataset.name!;
       const spec = CLIPS.find((c) => c.name === name)!;
