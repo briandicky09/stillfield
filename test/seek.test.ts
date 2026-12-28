@@ -24,9 +24,8 @@ async function readAll(at: Float64Array, end: number, shown: (time: number) => n
   await reader.begin();
   const drawn: number[] = [];
   for (const shot of reader.everyFrame(0.04)!) {
-    await reader.show(shot.target, shot.frame);
+    if (await reader.show(shot.target, shot.frame)) reader.drawn(name(frame, now));
     drawn.push(frame);
-    reader.drawn(name(frame, now));
   }
   return { reader, drawn, seeks };
 }
@@ -108,4 +107,17 @@ test('a video with too many frames to read one by one is left to sampling', () =
   const reader = (n: number, fps: number) => new FrameReader({ at: steady(fps, n), from: 0, to: n }, 300, true, async () => null);
   assert.equal(reader(18_000, 60).everyFrame(1 / 60)?.length, 18_000);
   assert.equal(reader(36_000, 120).everyFrame(1 / 120), null);
+});
+
+test('a picture that changed before it was drawn is not counted', async () => {
+  const at = steady(30, 30);
+  let now = 0;
+  const reader = new FrameReader({ at, from: 0, to: 30 }, 1, true, async (t) => us(at[due(at, (now = t))]));
+  assert.equal(await reader.begin(), true);
+  assert.equal(await reader.show(5.5 / 30, 5), true);
+  assert.equal(reader.drawn(us(at[6])), false);
+  assert.equal(reader.unread().missed, 30);
+  assert.equal(await reader.show(5.5 / 30, 5), true);
+  assert.equal(reader.drawn(us(at[due(at, now)])), true);
+  assert.equal(reader.unread().missed, 29);
 });

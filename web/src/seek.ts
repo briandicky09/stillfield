@@ -121,13 +121,16 @@ export class FrameReader {
     return shots;
   }
 
-  /** Puts a frame on screen: first at `target`, then later or earlier until the browser names the right one. */
-  async show(target: number, frame: number): Promise<void> {
+  /**
+   * Puts a frame on screen: first at `target`, then later or earlier until the browser names the right one. True when
+   * it did, and `drawn` must then confirm the picture.
+   */
+  async show(target: number, frame: number): Promise<boolean> {
     this.wanted = frame;
     const first = await this.seek(target);
     let shown = this.named ? this.name(first) : -1;
     if (!this.named) this.read.add(frame);
-    if (!this.named || shown === frame) return;
+    if (!this.named || shown === frame) return this.named;
     let time = target;
     let lo = frame ? Math.min(target, this.start(frame - 1)) : 0;
     let hi = Infinity;
@@ -141,19 +144,19 @@ export class FrameReader {
       step *= 2;
       this.spare--;
       shown = this.name(await this.seek(time));
-      if (shown === frame) return;
+      if (shown === frame) return true;
       if (!this.named) break;
     }
     // A browser that gives every frame the same time does not name them.
     if (this.seen.size < 2) this.named = false;
     if (!this.named) this.read.add(frame);
     await this.seek(target);
+    return false;
   }
 
-  /** Counts the frame as read when it is still the one on screen after it was drawn. */
+  /** Counts the frame as read when the picture that was drawn has its time. */
   drawn(time: number | null): boolean {
-    if (!this.named) return true;
-    if (this.name(time) !== this.wanted) return false;
+    if (this.name(time) !== this.wanted && this.named) return false;
     this.read.add(this.wanted);
     return true;
   }

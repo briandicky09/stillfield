@@ -148,13 +148,10 @@ function post(w: Worker, m: ToWorker, transfer: Transferable[] = []): void {
   w.postMessage(m, transfer);
 }
 
-/** The time of the frame a video shows now, or null when this browser cannot say. */
-function shownTime(v: HTMLVideoElement): number | null {
+/** The frame a video shows now, with its time, or null when this browser cannot give it. */
+function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   try {
-    const frame = new VideoFrame(v);
-    const time = frame.timestamp / 1e6;
-    frame.close();
-    return time;
+    return new VideoFrame(v);
   } catch {
     return null;
   }
@@ -244,7 +241,9 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     let reader = frames
       ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
           await seekTo(t);
-          return shownTime(v);
+          const frame = shownFrame(v);
+          frame?.close();
+          return frame && frame.timestamp / 1e6;
         })
       : null;
     if (!(await reader?.begin())) reader = null;
@@ -305,17 +304,23 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (t >= end) break;
             target = t + Math.min(end - t, 1 / fps) / 2;
           }
-          let tries = 3;
-          do {
-            if (reader && shots) await reader.show(target, shots[i].frame);
+          for (let tries = 3; tries; tries--) {
+            let found = false;
+            if (reader && shots) found = await reader.show(target, shots[i].frame);
             else await seekTo(target);
             if (signal.aborted) return;
+            // The video can move on to another frame at any moment, so the time and the picture come from one object.
+            const frame = found ? shownFrame(v) : null;
+            const upright = frame?.displayWidth === W && frame.displayHeight === H;
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);
-            ctx.drawImage(v, 0, 0, fw, fh);
-          } while (reader?.named && !reader.drawn(shownTime(v)) && --tries);
+            ctx.drawImage(upright ? frame : v, 0, 0, fw, fh);
+            const time = upright ? frame.timestamp / 1e6 : null;
+            frame?.close();
+            if (!found || reader!.drawn(time)) break;
+          }
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
         }

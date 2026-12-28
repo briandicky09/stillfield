@@ -53,7 +53,7 @@ const CLIPS: [string, string, number, string, number, string[], (i: number) => n
   ['a short fast stretch in 60 fps', 'burst.mp4', 367, 'N*10-min(67,max(0,N-150))', 600, h264(600), (i) => (i * 10 - Math.min(67, Math.max(0, i - 150))) / 600],
   ['240 fps', 'fast.mp4', 240, 'N*375', 90000, h264(90000), (i) => i / 240],
   ['holds from 20 to 150 ms in MP4', 'varied.mp4', 48, varied, 1000, plain(1000), (i) => startOf(i) / 1000],
-  ['holds from 20 to 150 ms in WebM', 'varied.webm', 48, varied, 1000, vp9, (i) => startOf(i) / 1000],
+  ['holds from 20 to 150 ms in WebM', 'varied.webm', 49, varied, 1000, vp9, (i) => startOf(i) / 1000],
   ['holds of one tick of 1/90000 s', 'tiny.mp4', 40, 'floor(N/4)*9000+eq(mod(N,4),1)*3000+eq(mod(N,4),2)*3001+eq(mod(N,4),3)*3100', 90000, h264(90000),
     (i) => (Math.floor(i / 4) * 9000 + [0, 3000, 3001, 3100][i % 4]) / 90000],
   ['a freeze of 10 s', 'freeze.mp4', 60, 'N*33+10000*gte(N,30)', 1000, h264(1000), (i) => (i * 33 + (i >= 30 ? 10000 : 0)) / 1000],
@@ -69,7 +69,7 @@ for (const [label, name, frames, pts, clock, output, time] of CLIPS) {
     const r = await read(writeNumberedClip(join(root, name), frames, pts, clock, output));
     assert.deepEqual(r.numbers, Array.from({ length: frames }, (_, i) => i));
     r.times.forEach((at, i) => assert.ok(Math.abs(at - time(i)) < 5e-6, `frame ${i} at ${at}, not ${time(i)}`));
-    assert.doesNotMatch(r.reasons, /not read|frames a second|frame rate could not/);
+    assert.doesNotMatch(r.reasons, /not read|its frame rate|frame rate could not/);
     assert.match(r.notes, /seeking to each frame at its own time/);
   });
 }
@@ -102,7 +102,7 @@ test('without the name of each frame the page goes by the frame rate, as before'
   // Firefox gives every frame the time 0.
   const firefox = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
   const steady = await read(writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, h264(1000)), firefox);
-  assert.doesNotMatch(steady.reasons, /not read|frames a second/);
+  assert.doesNotMatch(steady.reasons, /not read|its frame rate/);
   assert.deepEqual(steady.numbers, Array.from({ length: 60 }, (_, i) => i));
   const fast = await read(writeNumberedClip(join(root, 'fast.mp4'), 240, 'N*375', 90000, h264(90000)), firefox);
   assert.match(fast.reasons, /240\.00 frames a second .*could not confirm/);
