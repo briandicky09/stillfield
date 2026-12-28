@@ -342,7 +342,8 @@ export async function* decodeVideo(
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample
   // in the container was read, use the last sample's declared duration from stts/trun instead.
-  if (code === 0 && status.errors.length === 0 && !opts.maxSeconds && index > 0 &&
+  // A reached length limit returns from the loop above; an unused limit must not disable this recovery.
+  if (code === 0 && status.errors.length === 0 && index > 0 &&
       info.movDuration !== undefined &&
       (status.lastEnd === null || status.lastEnd + 1e-6 < info.movDuration)) {
     const timing = mp4LastSampleTiming(file, info.videoTrackId);
