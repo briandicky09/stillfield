@@ -288,6 +288,13 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
     `Web page recorded in Chromium at ${d.width} x ${d.height} CSS px, device scale factor 1, ${fps} fps for ${duration} s after ${settle} s to settle.`,
   ];
   const reasons: Reason[] = [];
+  if (opts.maxSeconds !== undefined) {
+    reasons.push({
+      code: 'limit-not-applied',
+      level: 'info',
+      message: 'The --max-seconds limit applies to videos only and was not used for this web page. Use --duration to set how long the page is recorded.',
+    });
+  }
   const frames = (async function* () {
     const browser = await pw.chromium.launch({ headless: true });
     try {
