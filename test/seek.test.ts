@@ -48,6 +48,16 @@ test('a browser that shows the frame before the one asked for is sought again un
   assert.equal(r.reader.complete, true);
 });
 
+test('a seek that is reported too early is sought again', async () => {
+  const at = steady(30, 90);
+  let up = 0, seeks = 0;
+  // Every seventh seek still shows the frame that was up before it.
+  const shown = (time: number) => (up = ++seeks % 7 ? due(at, time) : up);
+  const r = await readAll(at, 3, shown, (f) => us(at[f]));
+  assert.deepEqual(r.drawn, [...at.keys()]);
+  assert.equal(r.reader.complete, true);
+});
+
 test('a frame that never comes up is counted, and the others are still read', async () => {
   const at = steady(30, 30);
   const r = await readAll(at, 1, (t) => (due(at, t) === 7 ? 6 : due(at, t)), (f) => us(at[f]));

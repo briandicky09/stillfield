@@ -304,7 +304,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (t >= end) break;
             target = t + Math.min(end - t, 1 / fps) / 2;
           }
-          for (let tries = 3; tries; tries--) {
+          for (let tries = 5; tries; tries--) {
             let found = false;
             if (reader && shots) found = await reader.show(target, shots[i].frame);
             else await seekTo(target);

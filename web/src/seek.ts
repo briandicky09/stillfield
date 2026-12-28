@@ -6,7 +6,6 @@ import type { FrameTimes } from './framerate.ts';
 
 /** Most frames read in one video, and most seeks that try again: 300 s at 60 frames a second, and some room. */
 const MAX_FRAMES = 20_000;
-const MAX_TRIES = 28;
 /** Browsers and this file both round to a microsecond. */
 const SLACK = 3e-6;
 /** Frames this close together cannot be told apart. */
@@ -127,31 +126,35 @@ export class FrameReader {
    */
   async show(target: number, frame: number): Promise<boolean> {
     this.wanted = frame;
-    const first = await this.seek(target);
-    let shown = this.named ? this.name(first) : -1;
+    // Now and then a browser reports the seek done while the frame before it is still up, which can mislead one search.
+    for (let round = 0; this.named && round < 2; round++) {
+      const time = await this.seek(target);
+      if (await this.search(target, frame, this.name(time))) return true;
+      // A browser that gives every frame the same time does not name them.
+      if (this.seen.size < 2) this.named = false;
+    }
     if (!this.named) this.read.add(frame);
-    if (!this.named || shown === frame) return this.named;
+    await this.seek(target);
+    return false;
+  }
+
+  /** Seeks around a target, where `shown` was on screen, until the frame is up. */
+  private async search(target: number, frame: number, shown: number): Promise<boolean> {
     let time = target;
     let lo = frame ? Math.min(target, this.start(frame - 1)) : 0;
     let hi = Infinity;
     let step = Math.max(1e-4, (target - this.start(frame)) / 2);
-    for (let i = 0; i < MAX_TRIES && this.spare > 0; i++) {
+    while (this.named && shown !== frame) {
       if (shown < frame) lo = time;
       else hi = time;
       const next = hi === Infinity ? Math.min(lo + step, this.end) : (lo + hi) / 2;
-      if (next === time) break;
+      if (hi - lo < SLACK || next === time || !this.spare) return false;
       time = next;
       step *= 2;
       this.spare--;
       shown = this.name(await this.seek(time));
-      if (shown === frame) return true;
-      if (!this.named) break;
     }
-    // A browser that gives every frame the same time does not name them.
-    if (this.seen.size < 2) this.named = false;
-    if (!this.named) this.read.add(frame);
-    await this.seek(target);
-    return false;
+    return this.named;
   }
 
   /** Counts the frame as read when the picture that was drawn has its time. */
