@@ -35,8 +35,8 @@ git clone https://github.com/draarivpatel-ui/stillfield.git
 cd stillfield
 npm install
 node src/cli.ts clip.mp4               # your own video or GIF; Node runs the TypeScript sources directly
-npm run build         # optional: build dist/
-npm link              # optional: a `stillfield` command from dist/
+npm run build                          # optional: build dist/
+npm link                               # optional: a `stillfield` command from dist/
 npx playwright-core install chromium   # only for screening web pages
 ```
 

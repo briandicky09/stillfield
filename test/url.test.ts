@@ -1,15 +1,9 @@
 // Web page mode: Chromium under a controlled clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-<<<<<<< HEAD
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { OUT, runCli, writeClip } from './helpers.ts';
-=======
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { OUT, writeClip } from './helpers.ts';
->>>>>>> origin/main
+import { OUT, runCli, writeClip } from './helpers.ts';
 import { css, msgs, page, run, short, stillPng } from './url-page.ts';
 
 test('CSS keyframes at 4 flashes a second fail, at 2 a second pass (stepped animation time)', () => {
