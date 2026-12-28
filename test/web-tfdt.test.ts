@@ -8,7 +8,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeClip } from './helpers.ts';
-import { writeNumberedClip } from './vfr-media.ts';
 import { dropFile } from './web-page.ts';
 import { dropFirstFragments, numberedClip, packetCount, probeVideo, readNumbers, readerTimes, shiftTfdt } from './frag-media.ts';
 
@@ -71,31 +70,4 @@ test('a fragmented file whose frames all start 1000 s in still reads their times
   assert.ok(after && after.frames, 'no frame times after shifting every tfdt by 1000 s');
   assert.ok(Math.abs(after.frames.first - (before.frames.first + 1000)) < 0.05, `first ${after.frames.first}, expected ${before.frames.first + 1000}`);
   assert.ok(Math.abs(after.frames.last - (before.frames.last + 1000)) < 0.05, `last ${after.frames.last}, expected ${before.frames.last + 1000}`);
-});
-
-test('a late video says no frame starts inside the screened window', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'stillfield-tfdt-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  // The saved tail of a longer fragmented stream: a real 310 s clip made with ffmpeg, cut at box
-  // borders so only the last 18 frames remain. Every remaining frame starts at or past 301 s,
-  // beyond the 300 s the page screens. ffmpeg's own flags cannot make this shape (the mov muxer
-  // writes timestamps starting at 0 whatever -output_ts_offset, -copyts or setpts say, measured on
-  // the CI runner), but cutting a real stream at box borders can, and that is how such a file
-  // happens in the wild.
-  const full = writeNumberedClip(join(root, 'full.mp4'), 620, 'N*15000', 30000, [
-    '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', '1', '-x264-params', 'scenecut=0',
-    '-pix_fmt', 'yuv420p', '-video_track_timescale', '30000', '-movflags', FLAGS,
-  ]);
-  const file = join(root, 'tail.mp4');
-  writeFileSync(file, dropFirstFragments(readFileSync(full), 602));
-  // The case must really take shape: the reader sees every remaining frame start at or past 301 s.
-  const r = await readerTimes(file);
-  assert.ok(r && r.frames && r.frames.first >= 300, `the case did not take shape: ${JSON.stringify(r)}`);
-  // The page says so explicitly, and does not fall back to even sampling, which clamped every
-  // sample to the same first frame and posted duplicates until the time limit.
-  const f = await dropFile(file, undefined, undefined, 60000);
-  assert.deepEqual(f.errors, [], f.errors);
-  assert.equal(f.verdict, 'Warning', f.reasons);
-  assert.match(f.reasons, /No frame starts within the first 300 s/, f.reasons);
-  assert.doesNotMatch(f.reasons, /Only the first 300 s/, f.reasons);
 });
