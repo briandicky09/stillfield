@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { screen, probe } from '../src/node/index.ts';
 import { OUT, runCli, writeClip, writePngFolder } from './helpers.ts';
+import { page } from './url-page.ts';
 
 test('a length limit cannot turn a live Matroska recording with a flashing tail into a complete pass', async () => {
   const file = join(OUT, 'no-duration.mkv');
@@ -154,4 +155,30 @@ test('--max-seconds on a truncated GIF does not claim a complete screening', asy
   assert.equal(cappedReport.verdict, uncappedReport.verdict, 'verdict must be the same');
   assert.equal(cappedReport.wcag231, uncappedReport.wcag231, 'wcag231 must be the same');
   assert.equal(cappedReport.complete, uncappedReport.complete, 'complete must be the same');
+});
+
+test('--max-seconds on a web page says the limit applies to videos only', () => {
+  const file = page('max-seconds-url', '<div style="position:fixed;inset:0;background:#000"></div>');
+  const base = [file, '--duration', '1', '--settle', '0.2', '--fps', '30'];
+
+  // JSON: the info reason is present and the verdict is unchanged
+  const capped = runCli([...base, '--max-seconds', '5', '--json']);
+  assert.equal(capped.code, 0, capped.stderr);
+  const report = JSON.parse(capped.stdout);
+  assert.equal(report.media.kind, 'url');
+  const reason = report.reasons.find((r: { code: string }) => r.code === 'limit-not-applied');
+  assert.ok(reason, 'expected a limit-not-applied reason for a web page');
+  assert.equal(reason.level, 'info');
+  assert.match(reason.message, /applies to videos only and was not used/);
+  assert.match(reason.message, /--duration/);
+
+  // The verdict is the same as without the limit
+  const uncapped = runCli([...base, '--json']);
+  assert.equal(uncapped.code, 0, uncapped.stderr);
+  assert.equal(JSON.parse(uncapped.stdout).verdict, report.verdict);
+  assert.equal(JSON.parse(uncapped.stdout).wcag231, report.wcag231);
+
+  // Text: the reason appears in the output
+  const text = runCli([...base, '--max-seconds', '5']);
+  assert.match(text.stdout, /applies to videos only and was not used/);
 });
