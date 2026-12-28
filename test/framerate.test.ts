@@ -338,12 +338,23 @@ const cutDesc = (kind: string, ref: number) => {
   return cutBox(kind === 'soun' ? 'mp4a' : 'avc1', payload);
 };
 
+/** A version 0 sound description, with the fields the cut check reads. */
+const cutSound = (type: string, channels: number, bits: number, compressionId = 0) => {
+  const payload = Buffer.alloc(28);
+  payload.writeUInt16BE(1, 6);
+  payload.writeUInt16BE(channels, 16);
+  payload.writeUInt16BE(bits, 18);
+  payload.writeInt16BE(compressionId, 20);
+  return cutBox(type, payload);
+};
+
 /** A dref entry: its flags say whether the data is inside this file. */
 const cutUrl = (self: boolean, type = 'url ') => cutBox(type, cutU32(self ? 1 : 0));
 
 /** One track: handler `kind`, one sample description, optional dinf/dref entries, `chunks` stco offsets, and
- *  sample `sizes` in stsz, or in stz2 at `field` bits each. `stbl` false leaves out the sample table, `stco`
- *  false the chunk offsets. */
+ *  sample `sizes` in stsz, or in stz2 at `field` bits each. `uniform` states one size for all of them. `stbl`
+ *  false leaves out the sample table, `stco` false the chunk offsets. `desc` replaces the sample description and
+ *  `use` is the number of the one the samples name. */
 const cutTrack = (o: {
   kind: string;
   ref?: number;
@@ -353,13 +364,16 @@ const cutTrack = (o: {
   field?: number;
   stbl?: boolean;
   stco?: boolean;
+  desc?: Buffer;
+  use?: number;
+  uniform?: number;
 }): Buffer => {
   const minf: Buffer[] = [];
   if (o.dref) minf.push(cutBox('dinf', cutFull('dref', cutU32(o.dref.length), ...o.dref)));
   if (o.stbl !== false) {
-    const stbl: Buffer[] = [cutFull('stsd', cutU32(1), cutDesc(o.kind, o.ref ?? 1))];
+    const stbl: Buffer[] = [cutFull('stsd', cutU32(1), o.desc ?? cutDesc(o.kind, o.ref ?? 1))];
     if (o.chunks && o.sizes) {
-      stbl.push(cutFull('stsc', cutU32(1), cutU32(1, o.sizes.length / o.chunks.length, 1)));
+      stbl.push(cutFull('stsc', cutU32(1), cutU32(1, o.sizes.length / Math.max(1, o.chunks.length), o.use ?? 1)));
       if (o.field) {
         const head = Buffer.alloc(12);
         head[7] = o.field;
@@ -374,7 +388,8 @@ const cutTrack = (o: {
           o.sizes.forEach((s, i) => { data[i >> 1] |= (s & 0xf) << (i % 2 ? 0 : 4); });
         }
         stbl.push(cutBox('stz2', head, data));
-      } else stbl.push(cutFull('stsz', cutU32(0), cutU32(o.sizes.length), ...o.sizes.map((s) => cutU32(s))));
+      } else if (o.uniform) stbl.push(cutFull('stsz', cutU32(o.uniform, o.sizes.length)));
+      else stbl.push(cutFull('stsz', cutU32(0), cutU32(o.sizes.length), ...o.sizes.map((s) => cutU32(s))));
       if (o.stco !== false) stbl.push(cutFull('stco', cutU32(o.chunks.length), ...o.chunks.map((c) => cutU32(c))));
     }
     minf.push(cutBox('stbl', ...stbl));
@@ -451,4 +466,43 @@ test('a zero-byte sample references no data, so its chunk offset is not a cut', 
   assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes: [0] })], 100)])), null);
   // A zero-byte chunk beside a real one: only the real bytes count.
   assert.equal(await mp4CutShort(new Blob([cutFile((at) => [cutTrack({ kind: 'vide', chunks: [5000, at], sizes: [0, 100] })], 2000)])), 'whole');
+});
+
+test('old compressed QuickTime sound counts samples, not bytes, so it proves no cut', async () => {
+  const video = (at: number) => cutTrack({ kind: 'vide', chunks: [at], sizes: Array(10).fill(100) });
+  const sound = (desc: Buffer, at: number, uniform: number) => cutTrack({ kind: 'soun', desc, chunks: [at], sizes: Array(6000).fill(uniform), uniform });
+  const answer = (desc: Buffer, uniform = 1) => mp4CutShort(new Blob([cutFile((at) => [video(at), sound(desc, at + 1000, uniform)], 2000)]));
+  // 6000 samples of MACE 6:1 take 1000 bytes, all in the file. The table states 6000 sizes of one byte.
+  assert.equal(await answer(cutSound('MAC6', 1, 16)), null);
+  assert.equal(await answer(cutSound('ima4', 2, 16, -1)), null);
+  // Older writers state one byte for 16 bit sound too.
+  assert.equal(await answer(cutSound('twos', 2, 16)), null);
+  // Compression ID -2 says the sizes are real, and one byte a sample is right for 8 bit mono and for u-law.
+  for (const desc of [cutSound('ima4', 1, 16, -2), cutSound('raw ', 1, 8), cutSound('ulaw', 1, 16)]) assert.equal(await answer(desc), 'cut');
+  // Equal sizes above one byte are ordinary for ISO sound.
+  assert.equal(await answer(cutSound('mp4a', 2, 16), 100), 'cut');
+});
+
+test('a sample description, a data reference or a chunk that is missing leaves the answer open', async () => {
+  const sizes = Array(10).fill(100);
+  const broken = [
+    { use: 2 }, // the table names a second description, there is only one
+    { ref: 2, dref: [cutUrl(true)] }, // the description names a second reference, there is only one
+    { chunks: [] }, // ten samples and no chunk that holds them
+  ];
+  for (const part of broken) {
+    for (const media of [100, 6000]) {
+      assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, ...part })], media)])), null);
+    }
+    // Beside a whole video, the sound that cannot be checked forbids 'whole'.
+    assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+      cutTrack({ kind: 'vide', chunks: [at], sizes }),
+      cutTrack({ kind: 'soun', chunks: [at], sizes, ...part }),
+    ], 2000)])), null);
+  }
+  // A sound track without any sample is an ordinary empty track.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    cutTrack({ kind: 'vide', chunks: [at], sizes }),
+    cutTrack({ kind: 'soun', chunks: [], sizes: [] }),
+  ], 2000)])), 'whole');
 });

@@ -428,18 +428,32 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
 /** What a file's own metadata proves about its end, for the page's wording. */
 export type CutShort = 'cut' | 'maybe' | 'whole' | null;
 
+/** Codecs of old QuickTime sound whose sample tables count uncompressed samples, unless the description says otherwise. */
+const OLD_QUICKTIME_SOUND = new Set(['MAC3', 'MAC6', 'ima4', 'agsm', 'QDMC', 'QDM2', 'Qclp']);
+
 /**
- * True when a sample description this track uses has a data reference that is not self-contained, so its chunk
- * offsets point into another file and can prove neither a cut nor a whole file here. An absent or unreadable
- * dref, or a reference that cannot be resolved, changes nothing: ordinary local files keep their answer.
+ * True when a sound description's table sizes are sizes in bytes. Old compressed QuickTime sound counts one
+ * "byte" for every uncompressed sample instead, far more than the file holds, unless compression ID -2 says
+ * that the tables were redefined to whole compressed frames.
  */
-function externalRef(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box): boolean {
+function soundSizesAreBytes(moov: Uint8Array, entry: Box, uniform: number): boolean {
+  if (entry.end - entry.start < 28) return false;
+  if (u16(moov, entry.start + 20) === 0xfffe) return true;
+  const oneByte = u16(moov, entry.start + 16) === 1 && (u16(moov, entry.start + 18) === 8 || entry.type === 'ulaw' || entry.type === 'alaw');
+  return !(uniform === 1 && !oneByte) && !OLD_QUICKTIME_SOUND.has(entry.type) && !entry.type.startsWith('ms');
+}
+
+/**
+ * True when every sample description this track uses keeps its samples in this file, with sizes in bytes. A
+ * reference into another file, one that cannot be resolved, or sizes in another unit prove neither a cut nor
+ * a whole file. A track without any dref box counts as local.
+ */
+function readableHere(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box, sound: boolean, uniform: number): boolean {
   const dinf = child(moov, minf, 'dinf');
   const dref = dinf && child(moov, dinf, 'dref');
   const stsd = child(moov, stbl, 'stsd');
-  if (!dref || !stsd || dref.end - dref.start < 8 || stsd.end - stsd.start < 8) return false;
-  const refs = boxes(moov, dref.start + 8, dref.end);
-  if (refs.length < u32(moov, dref.start + 4)) return false;
+  if (!stsd || stsd.end - stsd.start < 8 || (dref && dref.end - dref.start < 8)) return false;
+  const refs = dref ? boxes(moov, dref.start + 8, dref.end) : [];
   const descriptions = boxes(moov, stsd.start + 8, stsd.end);
   const used = new Set<number>();
   const scCount = u32(moov, stsc.start + 4);
@@ -447,25 +461,28 @@ function externalRef(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box): boolean
   for (const index of used) {
     const entry = descriptions[index - 1];
     if (!entry || entry.end - entry.start < 8) return false;
-    const ref = refs[u16(moov, entry.start + 6) - 1];
-    if (!ref || ref.end - ref.start < 4) return false;
-    // The self-reference flag names data inside this file. QuickTime writers set it on an alis entry, not only on url.
-    if (!(u32(moov, ref.start) & 1)) return true;
+    if (dref) {
+      const ref = refs[u16(moov, entry.start + 6) - 1];
+      // The self-reference flag names data inside this file. QuickTime writers set it on an alis entry, not only on url.
+      if (!ref || ref.end - ref.start < 4 || !(u32(moov, ref.start) & 1)) return false;
+    }
+    if (sound && !soundSizesAreBytes(moov, entry, uniform)) return false;
   }
-  return false;
+  return true;
 }
 
 /**
  * The largest file byte the sample tables reference, over every track whose tables were read and whose data
  * references are self-contained, or null when no track could be read. `unknown` marks a video or audio track
- * that could not be verified (unreadable tables, or data references into another file): it can prove neither a
- * cut nor a whole file. A fragmented file keeps its samples in the fragments, and a damaged table is not guessed at.
+ * that could not be verified (unreadable tables, sizes that are not bytes, or data that is not known to be in
+ * this file): it can prove neither a cut nor a whole file. A fragmented file keeps its samples in the fragments, and a damaged table is not guessed at.
  */
 function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | null {
   const top = { type: 'moov', start: 0, end: moov.length };
   let maxEnd = 0;
   let any = false;
   let unknown = false;
+  let total = 0;
   for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
     const mdia = child(moov, trak, 'mdia');
     const hdlr = mdia && child(moov, mdia, 'hdlr');
@@ -487,11 +504,6 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
       if (av) unknown = true;
       continue;
     }
-    // Chunk offsets of a sample description whose data reference is not self-contained point into another file.
-    if (externalRef(moov, minf!, stbl, stsc)) {
-      unknown = true;
-      continue;
-    }
     const wide = !stco;
     const offsets = (wide ? co64 : stco)!;
     const chunkCount = u32(moov, offsets.start + 4);
@@ -501,13 +513,18 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
       if (stz2!.end - stz2!.start < 12) return null;
       sampleCount = u32(moov, stz2!.start + 8);
     }
-    if (!chunkCount || !sampleCount) continue; // no samples in this table: they live in the fragments
-    if (sampleCount > 4_000_000) return null; // too many to sum here; the box walk still runs
+    if (!chunkCount && !sampleCount) continue; // an empty track
+    const uniform = stsz ? u32(moov, stsz.start + 4) : 0;
+    if (!chunkCount || !sampleCount || !readableHere(moov, minf!, stbl, stsc, kind === 'soun', uniform)) {
+      if (av) unknown = true;
+      continue;
+    }
+    total += sampleCount;
+    if (total > 4_000_000) return null; // too many to sum here; the box walk still runs
     const entrySize = wide ? 8 : 4;
     if (offsets.start + 8 + chunkCount * entrySize > offsets.end) return null;
     // Cumulative sample sizes, so a chunk's bytes are one subtraction.
     const cum = new Float64Array(sampleCount + 1);
-    const uniform = stsz ? u32(moov, stsz.start + 4) : 0;
     if (uniform) {
       for (let i = 1; i <= sampleCount; i++) cum[i] = i * uniform;
     } else if (stsz) {
