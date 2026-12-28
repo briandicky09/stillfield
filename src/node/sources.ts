@@ -115,10 +115,10 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
     return openUrl(input, opts);
   }
   const st = statSync(input);
-  if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background);
+  if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
   const ext = extname(input).toLowerCase();
   if (ext === '.gif') return openGif(input, display, opts);
-  if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background);
+  if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
   return openVideo(input, display, opts);
 }
 
@@ -205,6 +205,13 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.');
   }
   const reasons: Reason[] = [];
+  if (opts.maxSeconds !== undefined) {
+    reasons.push({
+      code: 'limit-not-applied',
+      level: 'info',
+      message: 'The --max-seconds limit applies to videos only and was not used for this GIF.',
+    });
+  }
   if (gif.truncated) {
     reasons.push({
       code: 'incomplete',
@@ -291,7 +298,7 @@ export function pngFiles(path: string): string[] {
   return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
 }
 
-function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number]): Source {
+function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number): Source {
   const files = statSync(path).isDirectory()
     ? pngFiles(path).sort(naturalSort)
     : [path];
@@ -300,6 +307,14 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
   const d = resolveDisplay(display, first.width, first.height, 'images');
   const bg = background ?? [255, 255, 255];
   const notes = [`${files.length} PNG file${files.length === 1 ? '' : 's'} at ${fps} fps.`];
+  const reasons: Reason[] = [];
+  if (maxSeconds !== undefined) {
+    reasons.push({
+      code: 'limit-not-applied',
+      level: 'info',
+      message: 'The --max-seconds limit applies to videos only and was not used for PNG files.',
+    });
+  }
   let noted = false;
   const frames = (async function* () {
     for (let i = 0; i < files.length; i++) {
@@ -325,6 +340,7 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
     fps,
     notes,
     sampled: false,
+    reasons,
     frames,
   };
 }
