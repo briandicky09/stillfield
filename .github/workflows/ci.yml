@@ -40,7 +40,8 @@ jobs:
           ffmpeg=$!
           npm ci --no-audit --no-fund
           # The runner has the system libraries already, because it ships with Google Chrome.
-          npx playwright-core install chromium
+          # Unpacking the browser sometimes hangs after the download. A second try works.
+          timeout -k 5 90 npx playwright-core install chromium || timeout -k 5 180 npx playwright-core install chromium
           wait "$ffmpeg" || { cat "$RUNNER_TEMP/ffmpeg.log"; exit 1; }
       - name: Check web types
         if: matrix.part == 1
