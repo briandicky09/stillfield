@@ -31,7 +31,7 @@ test('a seek that never finishes stops screening with an error', async () => {
   assert.equal(result.rows, 0);
 });
 
-test('a video cut short is refused instead of reporting a pass', async () => {
+test('a video cut short never reports a pass', async () => {
   const source = await writeClip('pass-full-2hz', '.mp4');
   const fast = join(OUT, 'cut-short-faststart.mp4');
   const encoded = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', source, '-c', 'copy', '-movflags', '+faststart', fast], { encoding: 'utf8' });
@@ -40,8 +40,10 @@ test('a video cut short is refused instead of reporting a pass', async () => {
   const cut = join(OUT, 'cut-short.mp4');
   await writeFile(cut, data.subarray(0, Math.floor(data.length * 0.95)));
   const result = await dropFile(cut);
-  assert.equal(result.verdict, '');
-  assert.match(result.errors.join(' '), /cut short/);
+  // The part that decodes has no flashing, so only the warning keeps this from a pass.
+  assert.equal(result.verdict, 'Warning');
+  assert.deepEqual(result.errors, []);
+  assert.match(result.reasons, /cut short/);
 });
 
 test('a cut video that still decodes its first part is screened, fails, and is marked incomplete', async () => {
