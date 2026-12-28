@@ -534,8 +534,11 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
       if (!perChunk) return null;
       const at = wide ? u64(moov, offsets.start + 8 + (c - 1) * 8) : u32(moov, offsets.start + 8 + (c - 1) * 4);
       const next = Math.min(sample + perChunk, sampleCount);
-      const end = at + (cum[next] - cum[sample]);
+      const size = cum[next] - cum[sample];
       sample = next;
+      // A zero-byte sample references no data, so its chunk offset proves nothing.
+      if (!size) continue;
+      const end = at + size;
       if (end > maxEnd) maxEnd = end;
       any = true;
     }

@@ -441,3 +441,10 @@ test('stz2 tables are read like stsz, and an unreadable audio track forbids a wh
     cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 32 }),
   ], 2000)])), null);
 });
+
+test('a zero-byte sample references no data, so its chunk offset is not a cut', async () => {
+  // One sample of zero bytes in a chunk past the end: no byte is missing.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes: [0] })], 100)])), null);
+  // A zero-byte chunk beside a real one: only the real bytes count.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [cutTrack({ kind: 'vide', chunks: [5000, at], sizes: [0, 100] })], 2000)])), 'whole');
+});
