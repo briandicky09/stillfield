@@ -321,3 +321,92 @@ test('a video that starts after its sound keeps its rate', async () => {
   if (data[edit + 4] === 1) data.writeInt32BE(0, edit + 20);
   assert.equal(await detectFrameRate(new Blob([data])), null);
 });
+
+// Synthetic MP4 builders for the cut-check tests below: every box is written by hand, no ffmpeg needed.
+const cutU32 = (...v: number[]) => {
+  const b = Buffer.alloc(v.length * 4);
+  v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
+  return b;
+};
+const cutBox = (type: string, ...parts: Buffer[]) => Buffer.concat([cutU32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
+const cutFull = (type: string, ...parts: Buffer[]) => cutBox(type, cutU32(0), ...parts);
+
+/** A sample description entry whose data reference index is `ref`. */
+const cutDesc = (kind: string, ref: number) => {
+  const payload = Buffer.alloc(kind === 'soun' ? 28 : 78);
+  payload.writeUInt16BE(ref, 6);
+  return cutBox(kind === 'soun' ? 'mp4a' : 'avc1', payload);
+};
+
+/** A dref url entry: its flags say whether the data is inside this file. */
+const cutUrl = (self: boolean) => cutBox('url ', cutU32(self ? 1 : 0));
+
+/** One track: handler `kind`, one sample description, optional dinf/dref entries, `chunks` stco offsets, and
+ *  sample `sizes` in stsz, or in stz2 at `field` bits each. `stbl` false leaves out the sample table, `stco`
+ *  false the chunk offsets. */
+const cutTrack = (o: {
+  kind: string;
+  ref?: number;
+  dref?: Buffer[];
+  chunks?: number[];
+  sizes?: number[];
+  field?: number;
+  stbl?: boolean;
+  stco?: boolean;
+}): Buffer => {
+  const minf: Buffer[] = [];
+  if (o.dref) minf.push(cutBox('dinf', cutFull('dref', cutU32(o.dref.length), ...o.dref)));
+  if (o.stbl !== false) {
+    const stbl: Buffer[] = [cutFull('stsd', cutU32(1), cutDesc(o.kind, o.ref ?? 1))];
+    if (o.chunks && o.sizes) {
+      stbl.push(cutFull('stsc', cutU32(1), cutU32(1, o.sizes.length / o.chunks.length, 1)));
+      if (o.field) {
+        const head = Buffer.alloc(12);
+        head[7] = o.field;
+        head.writeUInt32BE(o.sizes.length, 8);
+        let data: Buffer;
+        if (o.field === 16) {
+          data = Buffer.alloc(o.sizes.length * 2);
+          o.sizes.forEach((s, i) => data.writeUInt16BE(s, i * 2));
+        } else if (o.field === 8) data = Buffer.from(o.sizes);
+        else {
+          data = Buffer.alloc(Math.ceil(o.sizes.length / 2));
+          o.sizes.forEach((s, i) => { data[i >> 1] |= (s & 0xf) << (i % 2 ? 0 : 4); });
+        }
+        stbl.push(cutBox('stz2', head, data));
+      } else stbl.push(cutFull('stsz', cutU32(0), cutU32(o.sizes.length), ...o.sizes.map((s) => cutU32(s))));
+      if (o.stco !== false) stbl.push(cutFull('stco', cutU32(o.chunks.length), ...o.chunks.map((c) => cutU32(c))));
+    }
+    minf.push(cutBox('stbl', ...stbl));
+  }
+  return cutBox('trak', cutBox('mdia', cutBox('hdlr', cutU32(0, 0), Buffer.from(o.kind), cutU32(0, 0, 0)), cutBox('minf', ...minf)));
+};
+
+/** A whole file: ftyp, one moov with the tracks `make` builds, and an mdat of `media` bytes. `at` is the mdat
+ *  payload offset, for chunk offsets that point into the file. */
+const cutFile = (make: (at: number) => Buffer[], media: number): Buffer => {
+  const ftyp = cutBox('ftyp', Buffer.from('isom'), cutU32(0), Buffer.from('isom'));
+  const probe = cutBox('moov', ...make(0));
+  const at = ftyp.length + probe.length + 8;
+  const moov = cutBox('moov', ...make(at));
+  if (moov.length !== probe.length) throw new Error('moov size changed between passes');
+  return Buffer.concat([ftyp, moov, cutBox('mdat', Buffer.alloc(media))]);
+};
+
+test('a data reference into another file makes the cut answer unknown, never a cut', async () => {
+  // One video track, ten 100-byte samples in one chunk at offset 5000, past the end of these small files.
+  const track = (dref: Buffer[] | undefined, at: number) => cutTrack({ kind: 'vide', dref, chunks: [at], sizes: Array(10).fill(100) });
+  const past = 5000;
+  // The dref entry says the samples live in another file, so the offsets prove nothing about this one.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(false)], past)], 100)])), null);
+  // A self-contained reference, or no dref at all, keeps the answer the offsets give.
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track([cutUrl(true)], past)], 100)])), 'cut');
+  assert.equal(await mp4CutShort(new Blob([cutFile(() => [track(undefined, past)], 100)])), 'cut');
+  // Offsets inside the file prove nothing either when the reference points elsewhere.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [track([cutUrl(false)], at)], 2000)])), null);
+  // An external track cannot turn a healthy self-contained track into a cut.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    track([cutUrl(false)], past),
+    cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100) }),
+  ], 2000)])), null);
+});

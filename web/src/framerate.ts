@@ -429,13 +429,43 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
 export type CutShort = 'cut' | 'maybe' | 'whole' | null;
 
 /**
- * The largest file byte the sample tables reference, over every track, or null when they cannot be read.
- * A fragmented file keeps its samples in the fragments, and a damaged table is not guessed at.
+ * True when a sample description this track uses has a data reference that is not self-contained, so its chunk
+ * offsets point into another file and can prove neither a cut nor a whole file here. An absent or unreadable
+ * dref, or a reference that cannot be resolved, changes nothing: ordinary local files keep their answer.
  */
-function sampleMediaEnd(moov: Uint8Array): number | null {
+function externalRef(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box): boolean {
+  const dinf = child(moov, minf, 'dinf');
+  const dref = dinf && child(moov, dinf, 'dref');
+  const stsd = child(moov, stbl, 'stsd');
+  if (!dref || !stsd || dref.end - dref.start < 8 || stsd.end - stsd.start < 8) return false;
+  const refs = boxes(moov, dref.start + 8, dref.end);
+  if (refs.length < u32(moov, dref.start + 4)) return false;
+  const descriptions = boxes(moov, stsd.start + 8, stsd.end);
+  const used = new Set<number>();
+  const scCount = u32(moov, stsc.start + 4);
+  for (let i = 0; i < scCount && stsc.start + 20 + i * 12 <= stsc.end; i++) used.add(u32(moov, stsc.start + 16 + i * 12));
+  for (const index of used) {
+    const entry = descriptions[index - 1];
+    if (!entry || entry.end - entry.start < 8) return false;
+    const ref = refs[u16(moov, entry.start + 6) - 1];
+    if (!ref || ref.end - ref.start < 4) return false;
+    // Only a url entry with the self-reference flag set names data inside this file.
+    if (ref.type !== 'url ' || !(u32(moov, ref.start) & 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * The largest file byte the sample tables reference, over every track whose tables were read and whose data
+ * references are self-contained, or null when no track could be read. `unknown` marks a track that could not be
+ * verified: it can prove neither a cut nor a whole file. A fragmented file keeps its samples in the fragments,
+ * and a damaged table is not guessed at.
+ */
+function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | null {
   const top = { type: 'moov', start: 0, end: moov.length };
   let maxEnd = 0;
   let any = false;
+  let unknown = false;
   for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
     const mdia = child(moov, trak, 'mdia');
     const minf = mdia && child(moov, mdia, 'minf');
@@ -446,6 +476,11 @@ function sampleMediaEnd(moov: Uint8Array): number | null {
     const stsc = child(moov, stbl, 'stsc');
     const stsz = child(moov, stbl, 'stsz');
     if ((!stco && !co64) || !stsc || !stsz) continue;
+    // Chunk offsets of a sample description whose data reference is not self-contained point into another file.
+    if (externalRef(moov, minf!, stbl, stsc)) {
+      unknown = true;
+      continue;
+    }
     const wide = !stco;
     const offsets = (wide ? co64 : stco)!;
     const chunkCount = u32(moov, offsets.start + 4);
@@ -480,17 +515,17 @@ function sampleMediaEnd(moov: Uint8Array): number | null {
     }
     if (sample < sampleCount) return null; // the tables disagree about how many samples there are
   }
-  return any ? maxEnd : null;
+  return any ? { end: maxEnd, unknown } : null;
 }
 
 /**
  * What an MP4 or MOV file proves about its own end, independent of the frame rate, so fragmented files and
- * files whose rate cannot be read are checked too. 'cut' when the sample tables reference media bytes past
- * the end of the file; 'whole' when they show every referenced byte inside it, so data a camera appended
- * behind the video counts for nothing whatever it looks like; 'maybe' when no sample table could be read
- * but a top level box declares bytes past the end; null when the file is not MP4 or MOV (WebM and Matroska
- * are never walked) or nothing declares missing bytes. A recording stopped at a clean box border is not
- * provably cut and is never called it.
+ * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
+ * the end of the file; 'whole' when they show every referenced byte inside it and no track was left unverified,
+ * so data a camera appended behind the video counts for nothing whatever it looks like; 'maybe' when no sample
+ * table could be read but a top level box declares bytes past the end; null when the file is not MP4 or MOV
+ * (WebM and Matroska are never walked) or nothing declares missing bytes. A recording stopped at a clean box
+ * border is not provably cut and is never called it.
  */
 export async function mp4CutShort(blob: Blob): Promise<CutShort> {
   try {
@@ -518,8 +553,13 @@ export async function mp4CutShort(blob: Blob): Promise<CutShort> {
         const moov = await bytes(blob, p + head2, p + size);
         // A movie-extends box marks a fragmented file: its sample tables describe only the initial samples.
         if (!child(moov, { type: 'moov', start: 0, end: moov.length }, 'mvex')) {
-          const end = sampleMediaEnd(moov);
-          if (end !== null) return end > blob.size ? 'cut' : 'whole';
+          const res = sampleMediaEnd(moov);
+          if (res) {
+            // Only verified self-contained tables prove a cut; an unverified track forbids 'whole', and the
+            // box walk below still answers 'maybe' when a box declares bytes past the end.
+            if (res.end > blob.size) return 'cut';
+            if (!res.unknown) return 'whole';
+          }
         }
       }
       p += size;
