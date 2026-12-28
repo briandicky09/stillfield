@@ -457,9 +457,9 @@ function externalRef(moov: Uint8Array, minf: Box, stbl: Box, stsc: Box): boolean
 
 /**
  * The largest file byte the sample tables reference, over every track whose tables were read and whose data
- * references are self-contained, or null when no track could be read. `unknown` marks a track that could not be
- * verified: it can prove neither a cut nor a whole file. A fragmented file keeps its samples in the fragments,
- * and a damaged table is not guessed at.
+ * references are self-contained, or null when no track could be read. `unknown` marks a video or audio track
+ * that could not be verified (unreadable tables, or data references into another file): it can prove neither a
+ * cut nor a whole file. A fragmented file keeps its samples in the fragments, and a damaged table is not guessed at.
  */
 function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | null {
   const top = { type: 'moov', start: 0, end: moov.length };
@@ -468,14 +468,25 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
   let unknown = false;
   for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
     const mdia = child(moov, trak, 'mdia');
+    const hdlr = mdia && child(moov, mdia, 'hdlr');
+    const kind = hdlr && hdlr.end - hdlr.start >= 12 ? fourcc(moov, hdlr.start + 8) : '';
+    const av = kind === 'vide' || kind === 'soun';
     const minf = mdia && child(moov, mdia, 'minf');
     const stbl = minf && child(moov, minf, 'stbl');
-    if (!stbl) continue;
+    // A video or audio track without readable tables cannot be verified; a track of another kind changes nothing.
+    if (!stbl) {
+      if (av) unknown = true;
+      continue;
+    }
     const stco = child(moov, stbl, 'stco');
     const co64 = child(moov, stbl, 'co64');
     const stsc = child(moov, stbl, 'stsc');
     const stsz = child(moov, stbl, 'stsz');
-    if ((!stco && !co64) || !stsc || !stsz) continue;
+    const stz2 = stsz ? undefined : child(moov, stbl, 'stz2');
+    if ((!stco && !co64) || !stsc || (!stsz && !stz2)) {
+      if (av) unknown = true;
+      continue;
+    }
     // Chunk offsets of a sample description whose data reference is not self-contained point into another file.
     if (externalRef(moov, minf!, stbl, stsc)) {
       unknown = true;
@@ -484,19 +495,34 @@ function sampleMediaEnd(moov: Uint8Array): { end: number; unknown: boolean } | n
     const wide = !stco;
     const offsets = (wide ? co64 : stco)!;
     const chunkCount = u32(moov, offsets.start + 4);
-    const sampleCount = u32(moov, stsz.start + 8);
+    let sampleCount: number;
+    if (stsz) sampleCount = u32(moov, stsz.start + 8);
+    else {
+      if (stz2!.end - stz2!.start < 12) return null;
+      sampleCount = u32(moov, stz2!.start + 8);
+    }
     if (!chunkCount || !sampleCount) continue; // no samples in this table: they live in the fragments
     if (sampleCount > 4_000_000) return null; // too many to sum here; the box walk still runs
     const entrySize = wide ? 8 : 4;
     if (offsets.start + 8 + chunkCount * entrySize > offsets.end) return null;
     // Cumulative sample sizes, so a chunk's bytes are one subtraction.
     const cum = new Float64Array(sampleCount + 1);
-    const uniform = u32(moov, stsz.start + 4);
+    const uniform = stsz ? u32(moov, stsz.start + 4) : 0;
     if (uniform) {
       for (let i = 1; i <= sampleCount; i++) cum[i] = i * uniform;
-    } else {
+    } else if (stsz) {
       if (stsz.start + 12 + sampleCount * 4 > stsz.end) return null;
       for (let i = 0; i < sampleCount; i++) cum[i + 1] = cum[i] + u32(moov, stsz.start + 12 + i * 4);
+    } else {
+      // stz2 holds the same sizes compactly, at 4, 8 or 16 bits each.
+      const field = moov[stz2!.start + 7];
+      if (field !== 4 && field !== 8 && field !== 16) return null;
+      if (stz2!.start + 12 + Math.ceil((sampleCount * field) / 8) > stz2!.end) return null;
+      for (let i = 0; i < sampleCount; i++) {
+        const at = stz2!.start + 12 + ((i * field) >> 3);
+        const size = field === 16 ? u16(moov, at) : field === 8 ? moov[at] : (moov[at] >> (i % 2 ? 0 : 4)) & 0xf;
+        cum[i + 1] = cum[i] + size;
+      }
     }
     const scCount = u32(moov, stsc.start + 4);
     if (!scCount || stsc.start + 8 + scCount * 12 > stsc.end) return null;

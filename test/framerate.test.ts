@@ -410,3 +410,34 @@ test('a data reference into another file makes the cut answer unknown, never a c
     cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100) }),
   ], 2000)])), null);
 });
+
+test('stz2 tables are read like stsz, and an unreadable audio track forbids a whole answer', async () => {
+  const video = (at: number) => cutTrack({ kind: 'vide', chunks: [at], sizes: Array(10).fill(100) });
+  // Video whole, audio in stz2 with its bytes past the end: only the table form differs from stsz.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 8 }),
+  ], 2000)])), 'cut');
+  // The same audio inside the file is whole, in stz2 as in stsz.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [at + 500], sizes: Array(10).fill(100), field: 8 }),
+  ], 2000)])), 'whole');
+  // 4-bit and 16-bit stz2 sizes read the same way.
+  for (const field of [4, 16]) {
+    const sizes = Array(10).fill(field === 4 ? 9 : 100);
+    assert.equal(await mp4CutShort(new Blob([cutFile(() => [cutTrack({ kind: 'vide', chunks: [5000], sizes, field })], 100)])), 'cut');
+  }
+  // An audio track whose tables cannot be read (no chunk offsets) forbids 'whole' from the video alone.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [at], sizes: Array(10).fill(100), stco: false }),
+  ], 2000)])), null);
+  // A track of another kind without tables changes nothing.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [video(at), cutTrack({ kind: 'text', stbl: false })], 2000)])), 'whole');
+  // An stz2 field size that is not 4, 8 or 16 cannot be read.
+  assert.equal(await mp4CutShort(new Blob([cutFile((at) => [
+    video(at),
+    cutTrack({ kind: 'soun', chunks: [5000], sizes: Array(10).fill(100), field: 32 }),
+  ], 2000)])), null);
+});
