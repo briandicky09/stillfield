@@ -101,6 +101,9 @@ Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
+Use the `pull_request` event as above. `pull_request_target` works too, but there ffmpeg reads media from a fork in a
+job that holds your repository's token.
+
 ### MCP server for coding agents
 
 ```json
