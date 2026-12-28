@@ -1,6 +1,7 @@
-// Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts durations and ctts offsets) and
-// WebM or Matroska (the video track's DefaultDuration, and the times of its blocks). Returns null when the file does not say (fragmented MP4,
-// other containers); the page then warns that frames may have been missed.
+// Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts durations and ctts offsets,
+// and for fragmented MP4 the mvex/trex defaults and moof/traf/tfhd/tfdt/trun sample times) and WebM or Matroska (the
+// video track's DefaultDuration, and the times of its blocks). Returns null when the file does not say (other containers,
+// or a fragmented MP4 whose fragments are missing, contradictory or cut off); the page then warns that frames may have been missed.
 
 export interface FrameRate {
   /** Typical frame rate (from the median frame duration). */
@@ -72,6 +73,31 @@ function boxes(b: Uint8Array, from: number, to: number): Box[] {
 }
 
 const child = (b: Uint8Array, box: Box, type: string) => boxes(b, box.start, box.end).find((x) => x.type === type);
+
+/**
+ * Like boxes(), but null when the children do not fill the parent exactly: a child that runs past
+ * the parent's end, or leftover bytes that are too small for a box header. Fragment boxes are read
+ * strictly, because a damaged moof or traf read in part would count as complete.
+ */
+function boxesStrict(b: Uint8Array, from: number, to: number): Box[] | null {
+  const out: Box[] = [];
+  let p = from;
+  while (p < to) {
+    if (p + 8 > to) return null;
+    let size = u32(b, p);
+    const type = fourcc(b, p + 4);
+    let head = 8;
+    if (size === 1) {
+      if (p + 16 > to) return null;
+      size = u64(b, p + 8);
+      head = 16;
+    } else if (size === 0) size = to - p;
+    if (size < head || p + size > to) return null;
+    out.push({ type, start: p + head, end: p + size });
+    p += size;
+  }
+  return out;
+}
 
 /** Color metadata in the first visual sample description of an MP4 sample table. */
 function mp4Color(moov: Uint8Array, stbl: Box): ColorInfo {
@@ -289,6 +315,268 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
   return null;
 }
 
+// ---------------------------------------------------------------- fragmented MP4 (moof/traf/tfhd/tfdt/trun)
+
+/** A moof box holds only fragment metadata, never media data, so it stays small; cap it like moov. */
+const MAX_MOOF = 16 << 20;
+/** Same per-file sample limit as presentationTimes uses for stts/ctts. */
+const MAX_SAMPLES = 1_000_000;
+
+/** Default sample values from a trex box, per track ID. */
+interface TrexDefault {
+  duration: number;
+  size: number;
+  flags: number;
+}
+
+function readTrex(moov: Uint8Array, mvex: Box): Map<number, TrexDefault> | null {
+  const out = new Map<number, TrexDefault>();
+  for (const box of boxes(moov, mvex.start, mvex.end)) {
+    if (box.type !== 'trex') continue;
+    if (box.end - box.start < 24) return null;
+    out.set(u32(moov, box.start + 4), {
+      duration: u32(moov, box.start + 12),
+      size: u32(moov, box.start + 16),
+      flags: u32(moov, box.start + 20),
+    });
+  }
+  return out;
+}
+
+/** The track ID of a trak box, from its tkhd (version 0 or 1). */
+function trackId(moov: Uint8Array, trak: Box): number | null {
+  const tkhd = child(moov, trak, 'tkhd');
+  if (!tkhd || tkhd.end - tkhd.start < 16) return null;
+  const off = moov[tkhd.start] === 1 ? 20 : 12;
+  if (tkhd.end - tkhd.start < off + 4) return null;
+  return u32(moov, tkhd.start + off);
+}
+
+/** Track fragment header: the track ID and any defaults that override trex. */
+interface TfhdInfo {
+  trackId: number;
+  duration?: number;
+  size?: number;
+  flags?: number;
+}
+
+function readTfhd(b: Uint8Array, box: Box): TfhdInfo | null {
+  if (box.end - box.start < 8) return null;
+  const flags = (b[box.start + 1] << 16) | (b[box.start + 2] << 8) | b[box.start + 3];
+  const id = u32(b, box.start + 4);
+  let p = box.start + 8;
+  if (flags & 0x000001) p += 8; // base_data_offset
+  if (flags & 0x000002) p += 4; // sample_description_index
+  const out: TfhdInfo = { trackId: id };
+  if (flags & 0x000008) { if (p + 4 > box.end) return null; out.duration = u32(b, p); p += 4; }
+  if (flags & 0x000010) { if (p + 4 > box.end) return null; out.size = u32(b, p); p += 4; }
+  if (flags & 0x000020) { if (p + 4 > box.end) return null; out.flags = u32(b, p); p += 4; }
+  return out;
+}
+
+/** Track fragment decode time: base media decode time, version 0 (u32) or 1 (u64). */
+function readTfdt(b: Uint8Array, box: Box): number | null {
+  if (box.end - box.start < 8) return null;
+  const version = b[box.start];
+  if (version === 0) return u32(b, box.start + 4);
+  if (version === 1) {
+    if (box.end - box.start < 12) return null;
+    return u64(b, box.start + 4);
+  }
+  return null;
+}
+
+/**
+ * A trun box parsed into per-sample durations and composition time offsets. When a field is absent
+ * for all samples the matching array is undefined and the caller applies the tfhd or trex default.
+ * Version 1 composition offsets are signed; version 0 are unsigned.
+ */
+interface TrunData {
+  count: number;
+  durations?: number[];
+  ctos?: number[];
+}
+
+function readTrun(b: Uint8Array, box: Box): TrunData | null {
+  if (box.end - box.start < 8) return null;
+  const version = b[box.start];
+  if (version > 1) return null;
+  const flags = (b[box.start + 1] << 16) | (b[box.start + 2] << 8) | b[box.start + 3];
+  const count = u32(b, box.start + 4);
+  if (count > MAX_SAMPLES) return null;
+  let p = box.start + 8;
+  if (flags & 0x000001) { if (p + 4 > box.end) return null; p += 4; } // data_offset
+  if (flags & 0x000004) { if (p + 4 > box.end) return null; p += 4; } // first_sample_flags
+  const hasDur = (flags & 0x000100) !== 0;
+  const hasSize = (flags & 0x000200) !== 0;
+  const hasFlags = (flags & 0x000400) !== 0;
+  const hasCto = (flags & 0x000800) !== 0;
+  const stride = (hasDur ? 4 : 0) + (hasSize ? 4 : 0) + (hasFlags ? 4 : 0) + (hasCto ? 4 : 0);
+  if (p + count * stride > box.end) return null;
+  const out: TrunData = { count };
+  if (hasDur) out.durations = [];
+  if (hasCto) out.ctos = [];
+  // Sample fields are interleaved per sample: duration, size, flags, composition offset.
+  for (let i = 0; i < count; i++) {
+    if (hasDur) { out.durations!.push(u32(b, p)); p += 4; }
+    if (hasSize) p += 4;
+    if (hasFlags) p += 4;
+    if (hasCto) { out.ctos!.push(version === 1 ? (u32(b, p) | 0) : u32(b, p)); p += 4; }
+  }
+  return out;
+}
+
+/**
+ * Frame timing of a fragmented MP4: the first video track's initial samples in moov (when the file
+ * was not written with empty_moov) plus every sample in the moof boxes, on the track's own clock.
+ * Returns null when any fragment box is missing, contradictory or cut off, so the page keeps its
+ * even sampling and its warning. Only box headers and the small metadata boxes are read, never mdat.
+ */
+async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { start: number; end: number }[]): Promise<FrameRate | null> {
+  const top = { type: 'moov', start: 0, end: moov.length };
+  const mvex = child(moov, top, 'mvex');
+  if (!mvex) return null;
+  const trex = readTrex(moov, mvex);
+  if (!trex) return null;
+  const mvhd = child(moov, top, 'mvhd');
+  const movieClock = mvhd ? clock(moov, mvhd) : 0;
+
+  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+    const mdia = child(moov, trak, 'mdia');
+    if (!mdia) continue;
+    const hdlr = child(moov, mdia, 'hdlr');
+    if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
+
+    const id = trackId(moov, trak);
+    if (id === null) return null;
+    const edts = child(moov, trak, 'edts');
+    const elst = edts && child(moov, edts, 'elst');
+    const edit = elst ? readEdit(moov, elst) : null;
+    if (elst && !edit) return null;
+    const mdhd = child(moov, mdia, 'mdhd');
+    if (!mdhd) return null;
+    const timescale = clock(moov, mdhd);
+    if (!timescale) return null;
+    const stbl = (() => {
+      const minf = child(moov, mdia, 'minf');
+      return minf ? child(moov, minf, 'stbl') : undefined;
+    })();
+
+    // Every sample's decode time, duration and composition offset, in the track's timescale.
+    const samples: { dts: number; duration: number; cto: number }[] = [];
+    let dts = 0;
+
+    // Initial samples in the movie box, when the file was not written with empty_moov.
+    if (stbl) {
+      const stts = child(moov, stbl, 'stts');
+      if (stts) {
+        const n = u32(moov, stts.start + 4);
+        const ctts = child(moov, stbl, 'ctts');
+        let cttsPos = ctts ? ctts.start + 8 : 0;
+        let cttsLeft = 0;
+        let cttsOffset = 0;
+        for (let i = 0; i < n && stts.start + 8 + i * 8 + 8 <= stts.end; i++) {
+          const count = u32(moov, stts.start + 8 + i * 8);
+          const delta = u32(moov, stts.start + 12 + i * 8);
+          if (!count || !delta) continue;
+          // A damaged count must not freeze the page: refuse before expanding the run.
+          if (samples.length + count > MAX_SAMPLES) return null;
+          for (let j = 0; j < count; j++) {
+            while (!cttsLeft) {
+              const more = !!ctts && cttsPos + 8 <= ctts.end;
+              cttsLeft = more ? u32(moov, cttsPos) : Infinity;
+              cttsOffset = more ? u32(moov, cttsPos + 4) | 0 : 0;
+              cttsPos += 8;
+            }
+            samples.push({ dts, duration: delta, cto: cttsOffset });
+            dts += delta;
+            cttsLeft--;
+          }
+        }
+      }
+    }
+
+    const trexDefault = trex.get(id) ?? { duration: 0, size: 0, flags: 0 };
+    let sawVideoTraf = false;
+
+    for (const range of moofRanges) {
+      if (range.end - range.start > MAX_MOOF) return null;
+      const moof = await bytes(blob, range.start, range.end);
+      const moofTop = { type: 'moof', start: 0, end: moof.length };
+      // Fragment boxes are read strictly: a damaged moof or traf read in part would count as complete.
+      const moofChildren = boxesStrict(moof, moofTop.start, moofTop.end);
+      if (!moofChildren) return null;
+      for (const traf of moofChildren.filter((x) => x.type === 'traf')) {
+        const trafChildren = boxesStrict(moof, traf.start, traf.end);
+        if (!trafChildren) return null;
+        const tfhdBox = trafChildren.find((x) => x.type === 'tfhd');
+        if (!tfhdBox) return null;
+        const tfhd = readTfhd(moof, tfhdBox);
+        if (!tfhd) return null;
+        if (tfhd.trackId !== id) continue; // another track's fragment; the page plays the first video track
+        sawVideoTraf = true;
+        const defaultDur = tfhd.duration ?? trexDefault.duration;
+        const tfdtBox = trafChildren.find((x) => x.type === 'tfdt');
+        if (tfdtBox) {
+          const base = readTfdt(moof, tfdtBox);
+          if (base === null) return null;
+          // A decode time that goes back before a frame already read contradicts the fragments read
+          // so far; the times cannot be trusted. Keep the old behaviour: no rate and a warning.
+          if (samples.length && base < dts) return null;
+          dts = base;
+        }
+        for (const trunBox of trafChildren.filter((x) => x.type === 'trun')) {
+          const trun = readTrun(moof, trunBox);
+          if (!trun) return null;
+          if (samples.length + trun.count > MAX_SAMPLES) return null;
+          for (let i = 0; i < trun.count; i++) {
+            const dur = trun.durations?.[i] ?? defaultDur;
+            if (!dur) return null; // no duration from trun, tfhd or trex: the time cannot be known
+            samples.push({ dts, duration: dur, cto: trun.ctos?.[i] ?? 0 });
+            dts += dur;
+          }
+        }
+      }
+    }
+
+    // A fragmented file whose fragments hold no video track fragment cannot be read completely:
+    // keep the old behaviour of no rate and a warning.
+    if (!sawVideoTraf) return null;
+    if (!samples.length) return null;
+
+    // Presentation times in display order, as presentationTimes builds them for stts/ctts.
+    const pts = new Float64Array(samples.length);
+    let latest = -Infinity;
+    let finalHold = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const time = samples[i].dts + samples[i].cto;
+      pts[i] = time;
+      if (time > latest) { latest = time; finalHold = samples[i].duration; }
+    }
+    pts.sort();
+
+    const shown = presentationDurations({ pts, finalHold });
+    if (!shown.length) return null;
+    const { typical, fastest } = pace(shown, timescale);
+    const fps = timescale / typical;
+    // Every fragment was read whole and parsed; the list covers all samples the file declares.
+    const frames = frameTimes(pts, timescale, edit, movieClock);
+    // An edit list is written before the fragments exist, so it cannot know how long the video
+    // becomes. When it ends before the last frame the fragments hold, frames at the end would be
+    // left out without a word (allowing the one frame that rounding the end costs). Keep the old
+    // behaviour instead: no rate, even sampling and the warning.
+    if (edit && Number.isFinite(edit.length) && frames && pts.length - frames.to > 1) return null;
+    return {
+      fps,
+      maxFps: Math.max(fps, timescale / fastest),
+      frames,
+      container: 'mp4',
+      ...(stbl ? mp4Color(moov, stbl) : {}),
+    };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- EBML (WebM, Matroska)
 
 function vint(b: Uint8Array, p: number, keepMarker: boolean): { value: number; len: number; unknown: boolean } | null {
@@ -474,8 +762,12 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
       return length > 0 ? { fps: (frames!.to - 1) / length, maxFps: Infinity, frames, container: 'webm' } : null;
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
-    // walk the top level boxes by reading only their headers, then read moov whole
+    // Walk the top level boxes by reading only their headers. An ordinary MP4 returns its rate as
+    // soon as moov is read, without looking past it, so trailing junk cannot spoil the result.
+    // A fragmented MP4 (mvex in moov) keeps walking to record the moof boxes, wherever they sit.
     let p = 0;
+    let fragmented: Uint8Array | null = null;
+    const moofRanges: { start: number; end: number }[] = [];
     while (p + 8 <= blob.size) {
       const h = await bytes(blob, p, p + 16);
       let size = u32(h, 0);
@@ -485,14 +777,27 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
         size = u64(h, 8);
         head2 = 16;
       } else if (size === 0) size = blob.size - p;
-      if (size < head2) return null;
+      if (size < head2 || p + size > blob.size) {
+        // A broken box after a fragmented moov means the fragment list cannot be trusted.
+        if (fragmented) return null;
+        break;
+      }
       if (type === 'moov') {
         if (size > MAX_MOOV) return null;
-        return mp4Rate(await bytes(blob, p + head2, p + size));
+        const moov = await bytes(blob, p + head2, p + size);
+        const top = { type: 'moov', start: 0, end: moov.length };
+        if (!child(moov, top, 'mvex')) return mp4Rate(moov);
+        fragmented = moov;
+      } else if (type === 'moof') {
+        moofRanges.push({ start: p + head2, end: p + size });
       }
       p += size;
     }
-    return null;
+    if (!fragmented) return null;
+    // mvex marks a fragmented file but no moof box follows: the frames of the fragments are not
+    // there, so there is nothing to read. Keep the old behaviour of no rate and a warning.
+    if (moofRanges.length === 0) return null;
+    return mp4FragmentedRate(blob, fragmented, moofRanges);
   } catch {
     return null;
   }

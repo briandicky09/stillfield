@@ -97,13 +97,100 @@ test('the page passes its own screen while showing a failing result', async () =
   assert.equal(r.verdict, 'pass', r.reasons.map((x) => x.message).join(' | '));
 });
 
-test('a video whose frame rate cannot be read is never a pass', async () => {
+test('a video that plays but whose frame times cannot be read is never a pass', async () => {
+  // An ordinary MP4 whose edit list rate is patched from exactly 1.0 to 1.0000153. The browser plays
+  // the file as before (ffmpeg reads any version but 1 as version 0, and a near-1 rate plays at
+  // near-normal speed), but readEdit refuses any rate but exactly 0x00010000, so the page cannot read
+  // the frame times and must warn with the frame rate text instead of passing.
+  const data = await readFile(await writeClip('pass-full-2hz', '.mp4'));
+  // Find the moov box, then the elst box inside it.
+  let moovStart = -1;
+  let moovEnd = -1;
+  for (let p = 0; p + 8 <= data.length;) {
+    const size = data.readUInt32BE(p);
+    const type = data.toString('latin1', p + 4, p + 8);
+    if (size < 8 || p + size > data.length) break;
+    if (type === 'moov') {
+      moovStart = p;
+      moovEnd = p + size;
+      break;
+    }
+    p += size;
+  }
+  assert.ok(moovStart >= 0, 'no moov box');
+  let elst = -1;
+  for (let at = data.indexOf('elst', moovStart + 8, 'latin1'); at >= 0 && at < moovEnd; at = data.indexOf('elst', at + 4, 'latin1')) {
+    const size = data.readUInt32BE(at - 4);
+    if (size >= 20 && at - 4 + size <= moovEnd) {
+      elst = at;
+      break;
+    }
+  }
+  assert.ok(elst >= 0, 'no elst box in the moov box');
+  const version = data[elst + 4];
+  const count = data.readUInt32BE(elst + 8);
+  assert.ok(count >= 1, 'the edit list has no entries');
+  const entry = version === 1 ? 20 : 12;
+  // The media rate is the last four bytes of the last entry; 0x00010000 is normal speed.
+  data.writeUInt32BE(0x00010001, elst + 12 + (count - 1) * entry + entry - 4);
+  const patched = join(OUT, 'pass-elst-rate.mp4');
+  await writeFile(patched, data);
+  const d = await dropFile(patched);
+  assert.deepEqual(d.errors, []);
+  assert.equal(d.verdict, 'Warning', d.reasons);
+  assert.match(d.reasons, /frame rate could not be read from the file/);
+  assert.doesNotMatch(d.reasons, /cut short/);
+});
+
+test('a fragmented MP4 cut mid-fragment warns that it may be cut short', async () => {
+  // The moov is readable but the last fragment is truncated, so the frame times cannot be read.
   const frag = join(OUT, 'pass-frag.mp4');
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', await writeClip('pass-full-2hz', '.mp4'), '-c', 'copy', '-movflags', 'frag_keyframe+empty_moov', frag], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  const d = await dropFile(frag);
+  const data = await readFile(frag);
+  const cut = join(OUT, 'pass-frag-cut.mp4');
+  await writeFile(cut, data.subarray(0, data.length - 7));
+  const d = await dropFile(cut);
   assert.equal(d.verdict, 'Warning', d.reasons);
-  assert.match(d.reasons, /frame rate/);
+  assert.match(d.reasons, /cut short/);
+});
+
+test('a healthy fragmented MP4 without B-frames passes in the page', async () => {
+  // A clip that passes (2 flashes a second), written as a fragmented MP4 without B-frames, as a
+  // browser or a screen recorder writes it. Before the frame times could be read from the
+  // fragments the page sampled at 60 fps and always warned that the frame rate was unknown; now
+  // it reads every frame and the healthy clip passes.
+  const frag = join(OUT, 'pass-frag-healthy.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', await writeClip('pass-full-2hz', '.mp4'),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-bf', '0', '-g', '24', '-x264-params', 'scenecut=0',
+    '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', frag], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const d = await dropFile(frag);
+  assert.deepEqual(d.errors, []);
+  assert.equal(d.verdict, 'Pass', d.reasons);
+  assert.doesNotMatch(d.reasons, /frame rate could not be read|sampled at|were not read|could not be checked/i);
+});
+
+test('a fragmented 100 fps clip with a one-frame flash that 60 fps sampling never sees fails', async () => {
+  // 2 s at 100 fps: every 25th frame, starting at frame 1, is white and all others are black. That
+  // is 4 flashes a second, each one frame long. Sampling at 60 fps aims at the middle of each
+  // 1/60 s, which always lands inside a black frame (of every 5 frames at 100 fps, the ones shown
+  // at those aims are never number 1 or 3), so sampling sees no flashing at all; reading every
+  // frame sees the flashes and fails. (100 fps, not 120: at 120 fps the aims land exactly on frame
+  // borders, where which frame shows is chance, not choice.)
+  const file = join(OUT, 'fail-frag-100fps.mp4');
+  const r = spawnSync('ffmpeg', [
+    '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'color=c=black:s=256x192:r=100:d=2',
+    '-vf', "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='eq(mod(n\\,25)\\,1)'",
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-bf', '0', '-g', '50', '-x264-params', 'scenecut=0',
+    '-pix_fmt', 'yuv420p', '-video_track_timescale', '30000',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', file,
+  ], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const d = await dropFile(file);
+  assert.deepEqual(d.errors, []);
+  assert.equal(d.verdict, 'Fail', d.reasons);
 });
 
 test('a low frame rate video sampled at its own rate, every frame once, is not warned about', async () => {
