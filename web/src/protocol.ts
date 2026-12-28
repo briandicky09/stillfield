@@ -38,11 +38,12 @@ export type ToWorker =
       media: Partial<MediaInfo>;
       /** True when the page samples the media by seeking (video); false when the frames are the media's own (GIF). */
       sampled?: boolean;
-      /** Warnings found before screening (frame rate unknown or above the sample rate, length cap). */
+      /** Warnings found before screening (length cap, damaged GIF). */
       reasons?: Reason[];
     }
   | { type: 'frame'; data: ArrayBuffer; t: number }
-  | { type: 'end'; endTime?: number }
+  /** A video knows only after its last frame whether every frame was read. */
+  | { type: 'end'; endTime?: number; sampled?: boolean; reasons?: Reason[] }
   | { type: 'synthetic'; name: string; areaRule: string };
 
 export type FromWorker =
