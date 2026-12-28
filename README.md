@@ -99,7 +99,7 @@ jobs:
 
 Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
-simulated `GITHUB_*` variables (`test/action.test.ts`); it has not yet been run on GitHub's hosted runners.
+simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
 
 ### MCP server for coding agents
 
