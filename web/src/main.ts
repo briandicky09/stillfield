@@ -268,10 +268,13 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     const lengthKnown = Number.isFinite(duration) && duration > 0;
     const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
+    // Every frame starts at or past the screened end: even sampling would clamp every sample to the
+    // same first frame and post thousands of duplicates until the time limit. Screen nothing instead.
+    const lateStart = !!frames && frames.at[frames.from] >= total;
     const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
-    let reader = frames
+    let reader = frames && !lateStart
       ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
           await seekTo(t);
           const frame = shownFrame(v);
@@ -281,9 +284,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       : null;
     if (!(await reader?.begin())) reader = null;
     const every = (rate && s.fps === 'auto' && reader?.everyFrame(1 / rate.fps)) || [];
-    const shots = every.length ? every : reader?.evenly(fps);
+    const shots = lateStart ? [] : (every.length ? every : reader?.evenly(fps));
     /** What to say about frames that were or may have been missed. Known only after the last seek. */
     const missedFrames = (): string | null => {
+      if (lateStart) return null;
       const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
       if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
       if (rate && missed) {
@@ -304,13 +308,20 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         level: 'warn',
         message: `The video's length could not be read, so up to ${MAX_SECONDS} s were screened in the browser and anything after that was not. ${cli}`,
       });
-    } else if (duration > MAX_SECONDS) {
+    } else if (duration > MAX_SECONDS && !lateStart) {
       reasons.push({
         code: 'incomplete',
         level: 'warn',
         start: MAX_SECONDS,
         end: duration,
         message: `Only the first ${MAX_SECONDS} s of ${duration.toFixed(1)} s were screened in the browser; the rest was not. ${cli}`,
+      });
+    }
+    if (lateStart && frames) {
+      reasons.push({
+        code: 'incomplete',
+        level: 'warn',
+        message: `No frame starts within the first ${MAX_SECONDS} s; the first frame starts at ${frames.at[frames.from].toFixed(1)} s, so no part of the video inside the screened window could be checked. ${cli}`,
       });
     }
     const display = displayFor(s.display, W, H, 'video');
