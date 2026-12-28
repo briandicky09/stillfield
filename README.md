@@ -40,8 +40,8 @@ npm link              # optional: a `stillfield` command from dist/
 npx playwright-core install chromium   # only for screening web pages
 ```
 
-`npm link` writes into npm's global folder. If it answers EACCES on Linux, either use the `node` form above or first
-choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
+In cmd, leave off the `#` comments. `npm link` writes into npm's global folder. If it answers EACCES on Linux, either use
+the `node` form above or first choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
 
 The commands below write `stillfield` for either form.
 
