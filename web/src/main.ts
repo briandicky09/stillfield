@@ -273,6 +273,9 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const notes = [
       `Decoded by this browser and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
+    if (rate?.transfer === 'smpte2084' || rate?.transfer === 'arib-std-b67') {
+      notes.push(`HDR source (${rate.transfer}); this browser decoded the frames to sRGB. Flashes in brighter HDR light were not checked with the ITU-R BT.1702 rule. Screen the file with the command line for that check.`);
+    }
     runJob(signal, async (w) => {
       try {
         post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, sampled: !(rate && fps >= rate.maxFps * 0.999), reasons });

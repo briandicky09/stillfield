@@ -70,17 +70,58 @@ test('a short burst of fast frames in a variable frame rate MP4 sets the fastest
 });
 
 /** The movie box of an MP4 with one video track, from its frame durations in milliseconds and any display offsets. */
-function movie(durations: number[], offsets?: number[]): Uint8Array {
+function movie(durations: number[], offsets?: number[], color?: { primaries: number; transfer: number }): Uint8Array {
   const u32 = (...v: number[]) => {
     const b = Buffer.alloc(v.length * 4);
     v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
     return b;
   };
+  const u16 = (...v: number[]) => {
+    const b = Buffer.alloc(v.length * 2);
+    v.forEach((x, i) => b.writeUInt16BE(x, i * 2));
+    return b;
+  };
   const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
   const stts = box('stts', u32(0, durations.length, ...durations.flatMap((d) => [1, d])));
   const ctts = offsets ? [box('ctts', u32(0, offsets.length, ...offsets.flatMap((d) => [1, d])))] : [];
-  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...ctts))));
+  const stsd = color
+    ? [box('stsd', u32(0, 1), box('avc1', Buffer.alloc(78), box('colr', Buffer.from('nclx'), u16(color.primaries, color.transfer, 9), Buffer.from([0]))))]
+    : [];
+  return box('trak', box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', box('stbl', stts, ...stsd, ...ctts))));
 }
+
+test('HDR color metadata is read from synthetic MP4 and WebM containers', async () => {
+  const pq = mp4Rate(movie(new Array(48).fill(40), undefined, { primaries: 9, transfer: 16 }));
+  assert.equal(pq?.primaries, 'bt2020');
+  assert.equal(pq?.transfer, 'smpte2084');
+  const hlg = mp4Rate(movie(new Array(48).fill(40), undefined, { primaries: 9, transfer: 18 }));
+  assert.equal(hlg?.transfer, 'arib-std-b67');
+
+  const size = (length: number) => {
+    let bytes = 1;
+    while (length >= 2 ** (7 * bytes) - 1) bytes++;
+    const out = Buffer.alloc(bytes);
+    out.writeUIntBE(length + 2 ** (7 * bytes), 0, bytes);
+    return out;
+  };
+  const element = (id: string, ...parts: Buffer[]) => Buffer.concat([
+    Buffer.from(id, 'hex'),
+    size(parts.reduce((length, part) => length + part.length, 0)),
+    ...parts,
+  ]);
+  const integer = (id: string, value: number) => {
+    const out = Buffer.alloc(8);
+    out.writeBigUInt64BE(BigInt(value));
+    const first = out.findIndex((byte) => byte !== 0);
+    return element(id, out.subarray(first < 0 ? 7 : first));
+  };
+  const colour = element('55b0', integer('55bb', 9), integer('55ba', 16), integer('55b1', 9));
+  const track = element('ae', integer('d7', 1), integer('83', 1), integer('23e383', 41666666), element('e0', colour));
+  const file = new Blob([element('1a45dfa3'), element('18538067', element('1654ae6b', track))]);
+  const webm = await detectFrameRate(file);
+  assert.equal(webm?.primaries, 'bt2020');
+  assert.equal(webm?.transfer, 'smpte2084');
+});
 
 test('short frames between long ones set the fastest rate, so a strobe is not taken for a slow video', () => {
   // white for 33 ms, black for 125 ms: over 6 flashes a second, which 8 samples a second mostly miss

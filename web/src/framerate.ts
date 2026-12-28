@@ -10,6 +10,9 @@ export interface FrameRate {
   container: 'mp4' | 'webm';
   /** True when a top level box declares data past the actual end of the file. */
   truncated?: boolean;
+  /** H.273 color metadata, when the container names it. */
+  primaries?: string;
+  transfer?: string;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -20,7 +23,19 @@ async function bytes(blob: Blob, start: number, end: number): Promise<Uint8Array
 
 const u32 = (b: Uint8Array, o: number) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
 const u64 = (b: Uint8Array, o: number) => u32(b, o) * 2 ** 32 + u32(b, o + 4);
+const u16 = (b: Uint8Array, o: number) => (b[o] << 8) | b[o + 1];
 const fourcc = (b: Uint8Array, o: number) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+
+interface ColorInfo {
+  primaries?: string;
+  transfer?: string;
+}
+
+function colorInfo(primaries: number, transfer: number): ColorInfo {
+  const p = ({ 9: 'bt2020', 12: 'smpte432' } as Record<number, string>)[primaries];
+  const t = ({ 16: 'smpte2084', 18: 'arib-std-b67' } as Record<number, string>)[transfer];
+  return { ...(p ? { primaries: p } : {}), ...(t ? { transfer: t } : {}) };
+}
 
 interface Box {
   type: string;
@@ -48,6 +63,22 @@ function boxes(b: Uint8Array, from: number, to: number): Box[] {
 }
 
 const child = (b: Uint8Array, box: Box, type: string) => boxes(b, box.start, box.end).find((x) => x.type === type);
+
+/** Color metadata in the first visual sample description of an MP4 sample table. */
+function mp4Color(moov: Uint8Array, stbl: Box): ColorInfo {
+  const stsd = child(moov, stbl, 'stsd');
+  if (!stsd) return {};
+  for (const entry of boxes(moov, stsd.start + 8, stsd.end)) {
+    // A visual sample entry holds 78 bytes of fields before its child boxes.
+    for (const box of boxes(moov, entry.start + 78, entry.end)) {
+      if (box.type !== 'colr' || box.end - box.start < 8) continue;
+      const kind = fourcc(moov, box.start);
+      if (kind !== 'nclx' && kind !== 'nclc') continue;
+      return colorInfo(u16(moov, box.start + 4), u16(moov, box.start + 6));
+    }
+  }
+  return {};
+}
 
 /** Typical and fastest frame duration, in ticks, of frames in the order they are shown (`second` ticks to a second). */
 function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number } {
@@ -201,7 +232,7 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     if (!shown?.length) return null;
     const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
-    return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4' };
+    return { fps, maxFps: Math.max(fps, timescale / fastest), container: 'mp4', ...mp4Color(moov, stbl!) };
   }
   return null;
 }
@@ -229,6 +260,35 @@ const TRACK_ENTRY = 0xae;
 const TRACK_TYPE = 0x83;
 const DEFAULT_DURATION = 0x23e383;
 const CLUSTER = 0x1f43b675;
+const VIDEO = 0xe0;
+const COLOUR = 0x55b0;
+const TRANSFER = 0x55ba;
+const PRIMARIES = 0x55bb;
+
+/** Color metadata in a WebM track entry. */
+function webmColor(b: Uint8Array, from: number, to: number): ColorInfo {
+  let primaries = 0;
+  let transfer = 0;
+  const walk = (start: number, end: number): void => {
+    let p = start;
+    while (p < end) {
+      const id = vint(b, p, true);
+      const size = id && vint(b, p + id.len, false);
+      if (!id || !size) return;
+      const payload = p + id.len + size.len;
+      const next = size.unknown ? end : Math.min(end, payload + size.value);
+      let value = 0;
+      for (let i = 0; i < size.value && i < 8; i++) value = value * 256 + b[payload + i];
+      if (id.value === PRIMARIES) primaries = value;
+      else if (id.value === TRANSFER) transfer = value;
+      if (id.value === VIDEO || id.value === COLOUR) walk(payload, next);
+      if (size.unknown) return;
+      p = next;
+    }
+  };
+  walk(from, to);
+  return colorInfo(primaries, transfer);
+}
 
 export function webmRate(b: Uint8Array): FrameRate | null {
   const walk = (from: number, to: number): FrameRate | null | 'stop' => {
@@ -245,6 +305,7 @@ export function webmRate(b: Uint8Array): FrameRate | null {
         const r = walk(start, end);
         if (r) return r;
       } else if (id.value === TRACK_ENTRY) {
+        const color = webmColor(b, start, end);
         let type = 0;
         let dur = 0;
         let q = start;
@@ -259,7 +320,7 @@ export function webmRate(b: Uint8Array): FrameRate | null {
           if (cid.value === DEFAULT_DURATION) dur = v;
           q = cstart + cs.value;
         }
-        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, container: 'webm' } : 'stop';
+        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, container: 'webm', ...color } : 'stop';
       }
       if (size.unknown) return 'stop';
       p = end;
