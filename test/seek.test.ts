@@ -31,12 +31,12 @@ async function readAll(at: Float64Array, end: number, shown: (time: number) => n
   return { reader, drawn, seeks };
 }
 
-test('a browser that shows and names the right frame needs one seek for each', async () => {
+test('a browser that shows and names the right frame needs one seek for each, and two to begin', async () => {
   for (const at of [steady(24, 72), steady(60, 180), steady(240, 480), varied]) {
     const r = await readAll(at, at[at.length - 1] + 0.01, (t) => due(at, t), (f) => us(at[f]));
     assert.deepEqual(r.drawn, [...at.keys()]);
     assert.equal(r.reader.complete, true);
-    assert.equal(r.seeks, at.length + 1);
+    assert.equal(r.seeks, at.length + 2);
   }
 });
 
@@ -53,13 +53,13 @@ test('a frame that never comes up is counted, and the others are still read', as
   const at = steady(30, 30);
   const r = await readAll(at, 1, (t) => (due(at, t) === 7 ? 6 : due(at, t)), (f) => us(at[f]));
   assert.equal(r.reader.complete, false);
-  assert.deepEqual(r.reader.count(), { frames: 30, missed: 1 });
+  assert.deepEqual(r.reader.unread(), { count: 30, missed: 1 });
 });
 
 test('frames shown at the same time cannot both be read', async () => {
   const at = Float64Array.from([0, 0.04, 0.04, 0.08]);
   const r = await readAll(at, 0.12, (t) => due(at, t), (f) => us(at[f]));
-  assert.deepEqual(r.reader.count(), { frames: 4, missed: 1 });
+  assert.deepEqual(r.reader.unread(), { count: 4, missed: 1 });
 });
 
 test('a browser that does not name its frames is not believed', async () => {
@@ -69,7 +69,7 @@ test('a browser that does not name its frames is not believed', async () => {
     assert.equal(r.reader.named, false);
     assert.equal(r.reader.complete, false);
     // Every frame was asked for, so the count alone gives no reason to warn.
-    assert.deepEqual(r.reader.count(), { frames: 30, missed: 0 });
+    assert.deepEqual(r.reader.unread(), { count: 30, missed: 0 });
     assert.deepEqual(r.drawn, [...at.keys()]);
   }
 });
@@ -82,13 +82,26 @@ test('the first frame can start late, on the clock of the file or on one that st
   const own = await readAll(at, 2, (t) => due(zero, t), (f) => us(zero[f]));
   assert.equal(own.reader.complete, true);
   assert.deepEqual(own.drawn, [...at.keys()]);
+  // A browser that names frames by one clock and seeks by the other cannot be used.
+  const mixed = new FrameReader({ at, from: 0, to: 50 }, 2.7, true, async (t) => us(at[due(zero, t)]));
+  assert.equal(await mixed.begin(), false);
+});
+
+test('an even rate also reads a last frame that is shorter than its samples', () => {
+  const at = steady(24, 72);
+  const reader = new FrameReader({ at, from: 0, to: 72 }, at[71] + 0.001, true, async () => null);
+  const shots = reader.evenly(30);
+  assert.deepEqual([shots.length, shots.at(-1)!.frame, shots.at(-1)!.t], [90, 71, at[71]]);
+  assert.equal(new Set(shots.map((s) => s.frame)).size, 72);
 });
 
 test('a trimmed video needs only the frames it shows, but is not called complete', async () => {
   const at = steady(25, 50).map((t) => t - 0.4);
   const r = await readAll(at, 1.56, (t) => due(at, t), (f) => us(at[f]), 10);
-  assert.deepEqual(r.reader.count(), { frames: 40, missed: 0 });
+  assert.deepEqual(r.reader.unread(), { count: 40, missed: 0 });
   assert.equal(r.reader.complete, false);
+  const silent = new FrameReader({ at, from: 10, to: 50 }, 1.56, true, async () => 0);
+  assert.equal(await silent.begin(), false);
 });
 
 test('a video with too many frames to read one by one is left to sampling', () => {

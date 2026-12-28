@@ -18,7 +18,7 @@ test('a variable-rate flash fails in Chromium', async (t) => {
   assert.deepEqual(page.errors, []);
   assert.equal(page.played, false);
   assert.equal(page.verdict, 'Fail', page.reasons);
-  assert.doesNotMatch(page.reasons, /not read|frames a second/);
+  assert.doesNotMatch(page.reasons, /not read|its frame rate/);
 });
 
 test('a 30 fps long freeze stays a plain pass in Chromium', async (t) => {

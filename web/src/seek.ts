@@ -71,12 +71,24 @@ export class FrameReader {
     return -1;
   }
 
-  /** Finds out where the browser's clock starts: at the start of the file, or at the first frame shown. */
-  async begin(): Promise<void> {
-    const first = this.frames.at[this.frames.from];
+  /**
+   * Finds out if the browser names its frames, and where its clock starts: at the start of the file, or at the first
+   * frame shown. False when frames cannot be found by their times: the file starts late or is trimmed, and the browser
+   * does not say what it makes of that.
+   */
+  async begin(): Promise<boolean> {
+    const { at, from, to } = this.frames;
     const time = await this.seek(0);
-    if (time !== null && Math.abs(time - first) > SLACK && Math.abs(time) <= SLACK) this.zero = -first;
+    if (time !== null && Math.abs(time - at[from]) > SLACK && Math.abs(time) <= SLACK) this.zero = -at[from];
     this.name(time);
+    const middle = (frame: number) => Math.min(this.end, Math.max(0, (this.start(frame) + this.start(frame + 1)) / 2));
+    if (this.named && to - from > 1) {
+      // WebKit names the first frame by the clock of the file, but seeks on one that starts with that frame.
+      if (this.start(from) > SLACK && this.name(await this.seek(middle(from))) !== from) return false;
+      if (to - from > 2) await this.show(middle(from + 1), from + 1);
+      this.read.clear();
+    }
+    return this.named || (Math.abs(this.start(from)) <= SLACK && from === 0 && to === at.length);
   }
 
   /** The middle of every frame, or null when there are too many. `hold` is how long the last frame stays at most. */
@@ -91,6 +103,21 @@ export class FrameReader {
       if (shots.length === MAX_FRAMES) return null;
       shots.push({ t: Math.max(0, t), target: Math.max(0, (t + Math.min(next, this.end)) / 2), frame });
     }
+    return shots;
+  }
+
+  /** Samples at an even rate, and the last frame, which can be shorter than the time between two samples. */
+  evenly(fps: number): Shot[] {
+    const shots: Shot[] = [];
+    const count = Math.max(1, Math.ceil(this.end * fps - 1e-6));
+    for (let i = 0; i < count; i++) {
+      const t = i / fps;
+      const target = t + Math.min(this.end - t, 1 / fps) / 2;
+      shots.push({ t, target, frame: this.frameAt(target) });
+    }
+    const last = this.frames.to - 1;
+    const t = this.start(last);
+    if (this.whole && last > shots[count - 1].frame && t <= this.end) shots.push({ t, target: (t + this.end) / 2, frame: last });
     return shots;
   }
 
@@ -132,18 +159,18 @@ export class FrameReader {
   }
 
   /** How many frames had to be read, and how many of them were not (or, without names, were never asked for). */
-  count(): { frames: number; missed: number } {
-    let frames = 0, missed = 0;
+  unread(): { count: number; missed: number } {
+    let count = 0, missed = 0;
     for (let i = this.frames.from; i < this.frames.to; i++) {
       if (!this.whole && this.start(i) >= this.end) break;
-      frames++;
+      count++;
       if (!this.read.has(i)) missed++;
     }
-    return { frames, missed };
+    return { count, missed };
   }
 
   /** True when the browser named every frame of the file. A trimmed file has frames that nobody sees. */
   get complete(): boolean {
-    return this.named && this.frames.from === 0 && this.frames.to === this.frames.at.length && !this.count().missed;
+    return this.named && this.frames.from === 0 && this.frames.to === this.frames.at.length && !this.unread().missed;
   }
 }

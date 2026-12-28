@@ -190,9 +190,11 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files
   directly). It checks up to 200 images and names the rest. It reads local images only for a local page and only
   from the folder of the page given. Page sampling can read half a flash high or low.
-- The web page reads the video's frame rate from the MP4 or WebM file and samples at that rate by seeking, up to
-  60 fps and 300 s; it warns when the rate is unknown, when seeking could miss a higher frame rate or a short hold
-  beyond container timestamp rounding, or when the video is longer.
+- The web page reads the time of every frame from the MP4 or WebM file and seeks to each one, up to 300 s and 20,000
+  frames. In Chrome and other Chromium browsers it checks which frame each seek showed and warns with the number of
+  frames that were not read. Firefox and WebKit do not say which frame they show; there it warns when the frame rate is
+  unknown or, at its fastest, above 60 fps or above the typical rate. It samples at an even rate, up to 60 fps, when the
+  file does not list its frames, when it has too many, or when you choose a rate. A longer video gets a warning too.
   The command line reads every frame with its own timestamps.
 - Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast

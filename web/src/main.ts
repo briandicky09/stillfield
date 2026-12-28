@@ -226,37 +226,43 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       duration = v.duration;
       await seekTo(0);
     }
-    const lengthKnown = Number.isFinite(duration) && duration > 0;
-    const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
     // The page never plays the video, so it reads the time of every frame from the container and seeks to each of them.
     // When it cannot, or another rate is chosen, it samples at an even rate.
     const rate = await detectFrameRate(blob);
     signal.throwIfAborted();
+    const frames = rate?.frames;
+    if (frames && duration < MAX_SECONDS && frames.at[frames.to - 1] >= duration) {
+      // The length in the header can be too short. Chromium finds that out when it reads the end.
+      await seekTo(duration);
+      duration = v.duration;
+    }
+    const lengthKnown = Number.isFinite(duration) && duration > 0;
+    const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
     const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
-    const reader = rate?.frames
-      ? new FrameReader(rate.frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
+    let reader = frames
+      ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
           await seekTo(t);
           return shownTime(v);
         })
       : null;
-    await reader?.begin();
-    const all = reader && rate && s.fps === 'auto' ? reader.everyFrame(1 / rate.fps) : null;
-    const shots = all?.length ? all : null;
+    if (!(await reader?.begin())) reader = null;
+    const every = (rate && s.fps === 'auto' && reader?.everyFrame(1 / rate.fps)) || [];
+    const shots = every.length ? every : reader?.evenly(fps);
     /** What to say about frames that were or may have been missed. Known only after the last seek. */
     const missedFrames = (): string | null => {
-      const { frames, missed } = reader?.count() ?? { frames: 0, missed: 0 };
+      const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
       if (rate && missed) {
-        const how = shots ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
-        return `${missed} of the video's ${frames} frames were not read${how}, so flashing in them can be missed. ${cli}`;
+        const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
+        return `${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
       }
       // Without the browser's word for every frame, go by the frame rate.
       if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
-      const how = shots ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
+      const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
       if (!rate || !Number.isFinite(rate.maxFps)) return `The video's frame rate could not be read from the file, ${how}; a video with more frames a second can hide flashing between the samples. ${cli}`;
       const own = rate.maxFps > rate.fps * 1.001 ? `up to ${rate.maxFps.toFixed(2)}` : rate.fps.toFixed(2);
-      return `The video has ${own} frames a second (its frame rate) ${shots ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
+      return `The video has ${own} frames a second (its frame rate) ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
     };
     const reasons: Reason[] = [];
     if (!lengthKnown) {
@@ -282,7 +288,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const canvas = new OffscreenCanvas(fw, fh);
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const notes = [
-      `Decoded by this browser${shots ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
+      `Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
     ];
     runJob(signal, async (w) => {
       try {
@@ -301,7 +307,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           }
           let tries = 3;
           do {
-            if (reader) await reader.show(target, shots ? shots[i].frame : reader.frameAt(target));
+            if (reader && shots) await reader.show(target, shots[i].frame);
             else await seekTo(target);
             if (signal.aborted) return;
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
