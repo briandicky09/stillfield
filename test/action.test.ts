@@ -17,7 +17,8 @@ function runAction(cwd: string, env: Record<string, string>) {
   const r = spawnSync(process.execPath, [ACTION], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output, ...env },
+    // Not the event of the job that runs these tests.
+    env: { ...process.env, GITHUB_EVENT_PATH: '', GITHUB_STEP_SUMMARY: summary, GITHUB_OUTPUT: output, ...env },
   });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, summary: readFileSync(summary, 'utf8'), output: readFileSync(output, 'utf8') };
 }
