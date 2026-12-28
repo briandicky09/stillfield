@@ -209,7 +209,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     reasons.push({
       code: 'limit-not-applied',
       level: 'info',
-      message: `The --max-seconds limit does not apply to GIFs; the whole file was screened (${endTime.toFixed(2)} s).`,
+      message: 'The --max-seconds limit applies to videos only and was not used for this GIF.',
     });
   }
   if (gif.truncated) {
@@ -312,7 +312,7 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
     reasons.push({
       code: 'limit-not-applied',
       level: 'info',
-      message: `The --max-seconds limit does not apply to PNG sequences; the whole file was screened (${files.length} frames at ${fps} fps).`,
+      message: 'The --max-seconds limit applies to videos only and was not used for these PNG files.',
     });
   }
   let noted = false;

@@ -364,7 +364,7 @@ const RULES: Record<string, { name: string; text: string }> = {
   'sample-rate': { name: 'SampleRate', text: 'The content was sampled at a lower frame rate than it plays at, or its frame rate is unknown.' },
   'uncontrolled-content': { name: 'UncontrolledContent', text: 'Part of a page plays in real time outside the controlled clock, so it was not reliably screened.' },
   'no-frames': { name: 'NoFrames', text: 'No frames were screened.' },
-  'limit-not-applied': { name: 'LimitNotApplied', text: 'A length limit was set but does not apply to this input type; the whole file was screened.' },
+  'limit-not-applied': { name: 'LimitNotApplied', text: 'A length limit was set but applies to videos only and was not used for this file.' },
 };
 
 /** Every reason code has a SARIF rule (checked by the tests). */
