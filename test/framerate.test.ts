@@ -5,7 +5,7 @@ import { openAsBlob } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT } from './helpers.ts';
-import { detectFrameRate, mp4Rate } from '../web/src/framerate.ts';
+import { detectFrameRate, mp4CutShort, mp4Rate } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
 function make(name: string, rate: string, extra: string[]): string {
@@ -40,21 +40,80 @@ test('fragmented MP4 and unknown containers give no rate (the page then warns)',
   assert.equal(await detectFrameRate(new Blob([new Uint8Array(64)])), null);
 });
 
-test('an MP4 whose media box continues past the file end is marked as cut short', async () => {
+test('a cut MP4 is found by its sample tables, and data behind a whole one is not a cut', async () => {
   const file = make('rate-cut-short.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
   const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
-  const whole = await detectFrameRate(new Blob([data]));
-  assert.ok(whole);
-  assert.notEqual(whole.truncated, true);
+  assert.equal(await mp4CutShort(new Blob([data])), 'whole');
+  // The last 5 percent of the bytes gone: the sample tables still point at the missing chunks.
   const cut = data.subarray(0, Math.floor(data.length * 0.95));
-  const partial = await detectFrameRate(new Blob([cut]));
-  assert.equal(partial?.truncated, true);
-  // Data of the camera behind a whole video is no sign of a cut, whatever size its first bytes seem to give.
-  for (const more of [Buffer.from('camera data, not a box'), Buffer.alloc(40), Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9])]) {
-    const rate = await detectFrameRate(new Blob([data, more]));
-    assert.equal(rate?.fps, whole.fps);
-    assert.equal(rate?.truncated, undefined);
+  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
+  // Data of the camera behind a whole video is no sign of a cut, whatever its first bytes look like,
+  // even when they parse as a media box that declares bytes past the end of the file.
+  for (const more of [
+    Buffer.from('camera data, not a box'),
+    Buffer.alloc(40),
+    Buffer.from([0, 0, 0, 2, 9, 9, 9, 9, 9]),
+    Buffer.concat([Buffer.from([0x7f, 0xff, 0xff, 0xff]), Buffer.from('mdat')]),
+  ]) {
+    assert.equal(await mp4CutShort(new Blob([data, more])), 'whole');
   }
+});
+
+test('the cut check runs on fragmented MP4, and a clean box border is not called a cut', async () => {
+  const frag = make('rate-frag-cut.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']);
+  const data = Buffer.from(await (await openAsBlob(frag)).arrayBuffer());
+  assert.equal(await detectFrameRate(new Blob([data])), null); // no rate, as before
+  // A fragmented recording stopped at a clean box border is not provably cut.
+  assert.equal(await mp4CutShort(new Blob([data])), null);
+  // Cut mid-box: a top level box declares bytes past the end, but with no readable sample table
+  // the answer is 'maybe', never a proven cut.
+  const cut = data.subarray(0, data.length - 7);
+  assert.equal(await mp4CutShort(new Blob([cut])), 'maybe');
+});
+
+test('the cut check does not hang on the frame rate, and never walks a WebM', async () => {
+  // One video track whose edit list the rate reader refuses, so detectFrameRate gives no rate at all.
+  // The sample tables are still readable and decide the cut question on their own.
+  const u32 = (...v: number[]) => {
+    const b = Buffer.alloc(v.length * 4);
+    v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4));
+    return b;
+  };
+  const box = (type: string, ...parts: Buffer[]) => Buffer.concat([u32(8 + Buffer.concat(parts).length), Buffer.from(type), ...parts]);
+  const full = (type: string, ...parts: Buffer[]) => box(type, u32(0), ...parts);
+  const build = (mediaBytes: number) => {
+    const ftyp = box('ftyp', Buffer.from('isom'), u32(0), Buffer.from('isom'));
+    const elst = full('elst', u32(1, 1000, 0, 0x00010001)); // a speed change: the rate reader refuses it
+    const stbl = box(
+      'stbl',
+      full('stts', u32(1, 10, 40)),
+      full('stsc', u32(1, 1, 10, 1)), // one chunk holding all 10 samples
+      full('stsz', u32(100, 10)), // 100 bytes each
+      full('stco', u32(1, 0)), // chunk offset patched below
+    );
+    const trak = box('trak', box('edts', elst), box('mdia', box('mdhd', u32(0, 0, 0, 1000, 0, 0)), box('hdlr', u32(0, 0), Buffer.from('vide'), u32(0, 0, 0)), box('minf', stbl)));
+    const moov = box('moov', trak);
+    const mdat = box('mdat', Buffer.alloc(mediaBytes));
+    const file = Buffer.concat([ftyp, moov, mdat]);
+    return { file, moovStart: ftyp.length, mdatPayload: ftyp.length + moov.length + 8 };
+  };
+  // Patch the single stco entry to the mdat payload: find the stco box inside moov and write the offset.
+  const patch = (file: Buffer, moovStart: number, mdatPayload: number) => {
+    const at = file.indexOf(Buffer.from('stco'), moovStart);
+    assert.ok(at > 0, 'no stco box');
+    file.writeUInt32BE(mdatPayload, at + 12); // fourcc, version/flags and entry count, then the first entry
+  };
+  const whole = build(1000);
+  patch(whole.file, whole.moovStart, whole.mdatPayload);
+  assert.equal(await detectFrameRate(new Blob([whole.file])), null); // the rate reader refuses the edit list
+  assert.equal(await mp4CutShort(new Blob([whole.file])), 'whole');
+  const short = build(1000);
+  patch(short.file, short.moovStart, short.mdatPayload);
+  const cut = short.file.subarray(0, short.file.length - 50); // the last half of the one chunk is gone
+  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
+  // WebM and Matroska are never walked for this check.
+  const webm = make('rate-cut-check.webm', '24', ['-c:v', 'libvpx-vp9', '-b:v', '200k', '-deadline', 'realtime']);
+  assert.equal(await mp4CutShort(await openAsBlob(webm)), null);
 });
 
 test('a short burst of fast frames in a variable frame rate MP4 sets the fastest rate', async () => {

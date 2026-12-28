@@ -8,8 +8,6 @@ export interface FrameRate {
   /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
   maxFps: number;
   container: 'mp4' | 'webm';
-  /** True when the media data goes on past the actual end of the file. */
-  truncated?: boolean;
   /** H.273 color metadata, when the container names it. */
   primaries?: string;
   transfer?: string;
@@ -403,7 +401,6 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole
     let p = 0;
-    let rate: FrameRate | null = null;
     while (p + 8 <= blob.size) {
       const h = await bytes(blob, p, p + 16);
       let size = u32(h, 0);
@@ -413,17 +410,121 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
         size = u64(h, 8);
         head2 = 16;
       } else if (size === 0) size = blob.size - p;
-      // Some cameras put data of their own behind the last box. Only media data that is missing says the file is cut.
-      if (size < head2) return rate;
-      if (p + size > blob.size) return rate && type === 'mdat' ? { ...rate, truncated: true } : rate;
+      if (size < head2) return null;
       if (type === 'moov') {
         if (size > MAX_MOOV) return null;
-        rate = mp4Rate(await bytes(blob, p + head2, p + size));
-        if (!rate) return null;
+        return mp4Rate(await bytes(blob, p + head2, p + size));
       }
       p += size;
     }
-    return rate;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- cut short check
+
+/** What a file's own metadata proves about its end, for the page's wording. */
+export type CutShort = 'cut' | 'maybe' | 'whole' | null;
+
+/**
+ * The largest file byte the sample tables reference, over every track, or null when they cannot be read.
+ * A fragmented file keeps its samples in the fragments, and a damaged table is not guessed at.
+ */
+function sampleMediaEnd(moov: Uint8Array): number | null {
+  const top = { type: 'moov', start: 0, end: moov.length };
+  let maxEnd = 0;
+  let any = false;
+  for (const trak of boxes(moov, top.start, top.end).filter((x) => x.type === 'trak')) {
+    const mdia = child(moov, trak, 'mdia');
+    const minf = mdia && child(moov, mdia, 'minf');
+    const stbl = minf && child(moov, minf, 'stbl');
+    if (!stbl) continue;
+    const stco = child(moov, stbl, 'stco');
+    const co64 = child(moov, stbl, 'co64');
+    const stsc = child(moov, stbl, 'stsc');
+    const stsz = child(moov, stbl, 'stsz');
+    if ((!stco && !co64) || !stsc || !stsz) continue;
+    const wide = !stco;
+    const offsets = (wide ? co64 : stco)!;
+    const chunkCount = u32(moov, offsets.start + 4);
+    const sampleCount = u32(moov, stsz.start + 8);
+    if (!chunkCount || !sampleCount) continue; // no samples in this table: they live in the fragments
+    if (sampleCount > 4_000_000) return null; // too many to sum here; the box walk still runs
+    const entrySize = wide ? 8 : 4;
+    if (offsets.start + 8 + chunkCount * entrySize > offsets.end) return null;
+    // Cumulative sample sizes, so a chunk's bytes are one subtraction.
+    const cum = new Float64Array(sampleCount + 1);
+    const uniform = u32(moov, stsz.start + 4);
+    if (uniform) {
+      for (let i = 1; i <= sampleCount; i++) cum[i] = i * uniform;
+    } else {
+      if (stsz.start + 12 + sampleCount * 4 > stsz.end) return null;
+      for (let i = 0; i < sampleCount; i++) cum[i + 1] = cum[i] + u32(moov, stsz.start + 12 + i * 4);
+    }
+    const scCount = u32(moov, stsc.start + 4);
+    if (!scCount || stsc.start + 8 + scCount * 12 > stsc.end) return null;
+    let sc = 0;
+    let sample = 0;
+    for (let c = 1; c <= chunkCount; c++) {
+      while (sc + 1 < scCount && u32(moov, stsc.start + 8 + (sc + 1) * 12) <= c) sc++;
+      const perChunk = u32(moov, stsc.start + 8 + sc * 12 + 4);
+      if (!perChunk) return null;
+      const at = wide ? u64(moov, offsets.start + 8 + (c - 1) * 8) : u32(moov, offsets.start + 8 + (c - 1) * 4);
+      const next = Math.min(sample + perChunk, sampleCount);
+      const end = at + (cum[next] - cum[sample]);
+      sample = next;
+      if (end > maxEnd) maxEnd = end;
+      any = true;
+    }
+    if (sample < sampleCount) return null; // the tables disagree about how many samples there are
+  }
+  return any ? maxEnd : null;
+}
+
+/**
+ * What an MP4 or MOV file proves about its own end, independent of the frame rate, so fragmented files and
+ * files whose rate cannot be read are checked too. 'cut' when the sample tables reference media bytes past
+ * the end of the file; 'whole' when they show every referenced byte inside it, so data a camera appended
+ * behind the video counts for nothing whatever it looks like; 'maybe' when no sample table could be read
+ * but a top level box declares bytes past the end; null when the file is not MP4 or MOV (WebM and Matroska
+ * are never walked) or nothing declares missing bytes. A recording stopped at a clean box border is not
+ * provably cut and is never called it.
+ */
+export async function mp4CutShort(blob: Blob): Promise<CutShort> {
+  try {
+    const head = await bytes(blob, 0, 16);
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return null;
+    if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
+    let p = 0;
+    let overflow = false;
+    while (p + 8 <= blob.size) {
+      const h = await bytes(blob, p, p + 16);
+      let size = u32(h, 0);
+      const type = fourcc(h, 4);
+      let head2 = 8;
+      if (size === 1) {
+        size = u64(h, 8);
+        head2 = 16;
+      } else if (size === 0) size = blob.size - p;
+      if (size < head2) break;
+      if (p + size > blob.size) {
+        overflow = true;
+        break;
+      }
+      if (type === 'moov') {
+        if (size > MAX_MOOV) break;
+        const moov = await bytes(blob, p + head2, p + size);
+        // A movie-extends box marks a fragmented file: its sample tables describe only the initial samples.
+        if (!child(moov, { type: 'moov', start: 0, end: moov.length }, 'mvex')) {
+          const end = sampleMediaEnd(moov);
+          if (end !== null) return end > blob.size ? 'cut' : 'whole';
+        }
+      }
+      p += size;
+    }
+    return overflow ? 'maybe' : null;
   } catch {
     return null;
   }
