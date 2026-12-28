@@ -304,8 +304,9 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (t >= end) break;
             target = t + Math.min(end - t, 1 / fps) / 2;
           }
-          for (let tries = 5; tries; tries--) {
-            let found = false;
+          let found = false;
+          let right = false;
+          for (let tries = 5; tries && !right; tries--) {
             if (reader && shots) found = await reader.show(target, shots[i].frame);
             else await seekTo(target);
             if (signal.aborted) return;
@@ -319,8 +320,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             ctx.drawImage(upright ? frame : v, 0, 0, fw, fh);
             const time = upright ? frame.timestamp / 1e6 : null;
             frame?.close();
-            if (!found || reader!.drawn(time)) break;
+            right = !found || reader!.drawn(time);
           }
+          // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
+          if (reader?.named && !(found && right) && i) continue;
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
         }

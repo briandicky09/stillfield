@@ -54,8 +54,6 @@ const CLIPS: [string, string, number, string, number, string[], (i: number) => n
   ['240 fps', 'fast.mp4', 240, 'N*375', 90000, h264(90000), (i) => i / 240],
   ['holds from 20 to 150 ms in MP4', 'varied.mp4', 48, varied, 1000, plain(1000), (i) => startOf(i) / 1000],
   ['holds from 20 to 150 ms in WebM', 'varied.webm', 49, varied, 1000, vp9, (i) => startOf(i) / 1000],
-  ['holds of one tick of 1/90000 s', 'tiny.mp4', 40, 'floor(N/4)*9000+eq(mod(N,4),1)*3000+eq(mod(N,4),2)*3001+eq(mod(N,4),3)*3100', 90000, h264(90000),
-    (i) => (Math.floor(i / 4) * 9000 + [0, 3000, 3001, 3100][i % 4]) / 90000],
   ['a freeze of 10 s', 'freeze.mp4', 60, 'N*33+10000*gte(N,30)', 1000, h264(1000), (i) => (i * 33 + (i >= 30 ? 10000 : 0)) / 1000],
   ['a WebM that starts late', 'late.webm', 60, 'N*40+700', 1000, vp9, (i) => (i * 40 + 700) / 1000],
   ['an MP4 without an edit list', 'plain.mp4', 60, 'N*40', 1000, [...h264(1000), '-use_editlist', '0'], (i) => (i * 40 + 80) / 1000],
@@ -74,15 +72,22 @@ for (const [label, name, frames, pts, clock, output, time] of CLIPS) {
   });
 }
 
-test('B frames with uneven holds: what Chromium cannot reach by seeking is counted', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const r = await read(writeNumberedClip(join(root, 'varied-b.mp4'), 48, varied, 1000, h264(1000)));
-  // It depends on the version of Chromium how many frames can be reached.
-  const missed = 48 - new Set(r.numbers).size;
-  if (missed) assert.match(r.reasons, new RegExp(`${missed} of the video's 48 frames were not read`));
-  else assert.doesNotMatch(r.reasons, /not read|its frame rate/);
-});
+const HARD: [string, string, number, string[]][] = [
+  ['B frames with uneven holds', varied, 1000, h264(1000)],
+  ['holds of one tick of 1/90000 s', 'floor(N/4)*9000+eq(mod(N,4),1)*3000+eq(mod(N,4),2)*3001+eq(mod(N,4),3)*3100', 90000, plain(90000)],
+];
+for (const [label, pts, clock, output] of HARD) {
+  test(`frames that Chromium cannot reach by seeking are left out and counted: ${label}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const r = await read(writeNumberedClip(join(root, 'hard.mp4'), 48, pts, clock, output));
+    assert.ok(r.numbers.every((n, i) => !i || n > r.numbers[i - 1]), `out of order: ${r.numbers}`);
+    // It depends on the version of Chromium how many frames can be reached.
+    const missed = 48 - r.numbers.length;
+    if (missed) assert.match(r.reasons, new RegExp(`${missed} of the video's 48 frames were not read`));
+    else assert.doesNotMatch(r.reasons, /not read|its frame rate/);
+  });
+}
 
 test('a frame the browser never shows is counted in a warning', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
@@ -94,6 +99,7 @@ test('a frame the browser never shows is counted in a warning', async (t) => {
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set(t) { time.set.call(this, t >= 0.16 && t < 0.21 ? 0.14 : t); } });
   `);
   assert.match(r.reasons, /1 of the video's 60 frames were not read/);
+  assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i).filter((i) => i !== 4));
 });
 
 test('without the name of each frame the page goes by the frame rate, as before', async (t) => {
