@@ -1,23 +1,24 @@
 // Reads a video's own frame timing from its container without playing it: MP4 and MOV (stts durations and ctts offsets) and
 // WebM or Matroska (the video track's DefaultDuration, and the times of its blocks). Returns null when the file does not say (fragmented MP4,
-// WebM from MediaRecorder, other containers); the page then warns that frames may have been missed.
+// other containers); the page then warns that frames may have been missed.
 
 export interface FrameRate {
   /** Typical frame rate (from the median frame duration). */
   fps: number;
-  /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate. */
+  /** Fastest rate held for 3 frames in a row, or by 3 short frames within a second; above fps for variable frame rate.
+   *  Infinity when the file gives no rate, only the times of its frames. */
   maxFps: number;
-  /** Shortest presentation hold in seconds, compared with the page's sampling interval. */
-  shortest: number;
-  /** Longest presentation hold in seconds, used to recognize uniform timestamp rounding. */
-  longest: number;
-  /** Allowance for timestamp rounding, in seconds: the larger of one container tick and 1 ms. */
-  rounding: number;
-  /** One raw container timestamp tick in seconds. */
-  tick: number;
-  /** Average frame rate represented by the measured holds. */
-  averageFps: number;
+  /** When each frame is shown, or null when the file's list of frames is damaged or too long. */
+  frames: FrameTimes | null;
   container: 'mp4' | 'webm';
+}
+
+export interface FrameTimes {
+  /** Start of every frame in seconds, in the order shown. The first is not 0 in every file. */
+  at: Float64Array;
+  /** The edit list shows only the frames from `from` up to, not including, `to`. */
+  from: number;
+  to: number;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -58,7 +59,7 @@ function boxes(b: Uint8Array, from: number, to: number): Box[] {
 const child = (b: Uint8Array, box: Box, type: string) => boxes(b, box.start, box.end).find((x) => x.type === type);
 
 /** Typical and fastest frame duration, in ticks, of frames in the order they are shown (`second` ticks to a second). */
-function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number; shortest: number; longest: number; rounding: number; averageFps: number } {
+function pace(entries: { count: number; delta: number }[], second: number): { typical: number; fastest: number } {
   // Fastest rate held for at least 3 frames in a row: over every run of 3 consecutive frames, the longest of the
   // three durations, and the shortest such run. A short burst counts however rare it is; one glitch does not.
   // Cutting each entry to at most 3 frames keeps every distinct run of 3.
@@ -108,36 +109,21 @@ function pace(entries: { count: number; delta: number }[], second: number): { ty
     }
     if (lo < sorted.length) fastest = Math.min(fastest, sorted[lo].delta);
   }
-  // A one tick or one millisecond difference can be timestamp rounding, not a real change in pace.
-  const rounding = Math.max(1, second / 1000);
-  let shortest = Infinity;
-  let longest = 0;
-  let measuredFrames = 0;
-  let total = 0;
-  for (const e of entries) {
-    if (e.count <= 0 || e.delta <= 0) continue;
-    shortest = Math.min(shortest, e.delta);
-    longest = Math.max(longest, e.delta);
-    measuredFrames += e.count;
-    total += e.count * e.delta;
-  }
-  // WebM supplies intervals between pictures, so its measured frames are the holds. MP4 supplies one hold per frame.
-  const averageFps = total > 0 ? measuredFrames * second / total : 0;
-  return { typical, fastest, shortest, longest, rounding, averageFps };
+  return { typical, fastest };
 }
 
-/** Decode order can differ from display order. Adjacent presentation times give the actual holds. */
-function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: number; delta: number }[]) {
+/** When each frame is shown, in ticks. Decode order can differ from display order. */
+function presentationTimes(b: Uint8Array, ctts: Box | undefined, entries: { count: number; delta: number }[]) {
   const frames = entries.reduce((n, e) => n + e.count, 0);
-  // A single run can claim billions of frames. Fall back to the unknown-rate warning before expanding it.
+  // A single run can claim billions of frames. Give up before expanding it.
   if (frames > 1_000_000) return null;
   const pts = new Float64Array(frames);
-  let dts = 0, index = 0, pos = ctts.start + 8, left = 0, offset = 0;
+  let dts = 0, index = 0, pos = ctts ? ctts.start + 8 : 0, left = 0, offset = 0;
   let latest = -Infinity, finalHold = 0;
   for (const { count, delta } of entries) {
     for (let i = 0; i < count; i++) {
       while (!left) {
-        const more = pos + 8 <= ctts.end;
+        const more = !!ctts && pos + 8 <= ctts.end;
         left = more ? u32(b, pos) : Infinity; // frames without an offset are shown at their decode time
         // Version 0 says unsigned, but QuickTime files have negative offsets in it too.
         offset = more ? u32(b, pos + 4) | 0 : 0;
@@ -154,9 +140,14 @@ function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: numbe
     }
   }
   pts.sort();
-  const shown: typeof entries = [];
-  for (let i = 0; i < frames; i++) {
-    const delta = i + 1 < frames ? pts[i + 1] - pts[i] : finalHold;
+  return { pts, finalHold };
+}
+
+/** Adjacent presentation times give the actual holds. */
+function presentationDurations({ pts, finalHold }: { pts: Float64Array; finalHold: number }) {
+  const shown: { count: number; delta: number }[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const delta = i + 1 < pts.length ? pts[i + 1] - pts[i] : finalHold;
     if (!delta) continue; // replaced at once, never seen
     const last = shown[shown.length - 1];
     if (last?.delta === delta) last.count++;
@@ -165,25 +156,57 @@ function presentationDurations(b: Uint8Array, ctts: Box, entries: { count: numbe
   return shown;
 }
 
+interface Edit {
+  /** Empty time before the video, in ticks of the movie. */
+  delay: number;
+  /** Where the video starts, in its own ticks. */
+  start: number;
+  /** How much of it is shown, in ticks of the movie. */
+  length: number;
+}
+
 /**
- * True when an edit list only delays, trims or shifts the video: empty entries first, then one at normal speed.
- * Several cuts can join short holds, and a speed change rescales every hold.
+ * The edit list when it only delays, trims or shifts the video: empty entries first, then one at normal speed.
+ * Several cuts can join short holds, and a speed change rescales every hold: null.
  */
-function keepsHolds(moov: Uint8Array, elst: Box): boolean {
-  if (elst.end - elst.start < 8) return false; // version, flags and entry count
+function readEdit(moov: Uint8Array, elst: Box): Edit | null {
+  if (elst.end - elst.start < 8) return null; // version, flags and entry count
   const version = moov[elst.start];
-  if (version > 1) return false;
+  if (version > 1) return null;
   const wide = version === 1;
   const size = wide ? 20 : 12;
   const count = u32(moov, elst.start + 4);
-  if (count === 0) return true;
+  if (count === 0) return { delay: 0, start: 0, length: Infinity };
   let p = elst.start + 8;
-  if (elst.end < p + count * size) return false;
+  if (elst.end < p + count * size) return null;
   const last = p + (count - 1) * size;
   // A media time of -1 marks an empty entry, such as the delay of a video that starts after its sound.
   const empty = (at: number) => u32(moov, at + size - 8) === 0xffffffff && (!wide || u32(moov, at + size - 12) === 0xffffffff);
-  while (p < last && empty(p)) p += size;
-  return p === last && !empty(p) && u32(moov, p + size - 4) === 0x10000;
+  const ticks = (at: number) => (wide ? u64(moov, at) : u32(moov, at));
+  let delay = 0;
+  while (p < last && empty(p)) {
+    delay += ticks(p);
+    p += size;
+  }
+  if (p !== last || empty(p) || u32(moov, p + size - 4) !== 0x10000) return null;
+  return { delay, start: ticks(p + (wide ? 8 : 4)), length: ticks(p) || Infinity };
+}
+
+/** The clock of a movie or media header, in ticks a second. */
+const clock = (b: Uint8Array, head: Box) => u32(b, head.start + (b[head.start] === 1 ? 20 : 12));
+
+/** Start of every frame in seconds on the clock of the movie, and which of them the edit list shows. */
+function frameTimes(pts: Float64Array, timescale: number, edit: Edit | null, movieClock: number): FrameTimes | null {
+  if (edit && !movieClock) return null;
+  const delay = edit ? edit.delay / movieClock : 0;
+  const start = edit?.start ?? 0;
+  // The length is rounded to the clock of the movie.
+  const end = edit ? start + ((edit.length + 1) / movieClock) * timescale : Infinity;
+  let from = 0;
+  while (from < pts.length && pts[from] < start) from++;
+  let to = pts.length;
+  while (to > from && pts[to - 1] >= end) to--;
+  return { at: pts.map((t) => (t - start) / timescale + delay), from, to };
 }
 
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
@@ -199,10 +222,11 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     if (!hdlr || fourcc(moov, hdlr.start + 8) !== 'vide') continue;
     const edts = child(moov, trak, 'edts');
     const elst = edts && child(moov, edts, 'elst');
-    if (elst && !keepsHolds(moov, elst)) return null;
+    const edit = elst ? readEdit(moov, elst) : null;
+    if (elst && !edit) return null;
     const mdhd = child(moov, mdia, 'mdhd');
     if (!mdhd) return null;
-    const timescale = moov[mdhd.start] === 1 ? u32(moov, mdhd.start + 20) : u32(moov, mdhd.start + 12);
+    const timescale = clock(moov, mdhd);
     const stbl = (() => {
       const minf = child(moov, mdia, 'minf');
       return minf ? child(moov, minf, 'stbl') : undefined;
@@ -220,20 +244,16 @@ export function mp4Rate(moov: Uint8Array): FrameRate | null {
     }
     if (!frames) return null; // fragmented MP4: the sample table lives in the fragments
     const ctts = child(moov, stbl!, 'ctts');
-    const shown = ctts ? presentationDurations(moov, ctts, entries) : entries.filter((e) => e.delta);
+    const times = presentationTimes(moov, ctts, entries);
+    const shown = ctts ? times && presentationDurations(times) : entries.filter((e) => e.delta);
     if (!shown?.length) return null;
-    const { typical, fastest, shortest, longest, rounding, averageFps } = pace(shown, timescale);
+    // The durations must cover every picture in the file, or some frames have no known time.
+    const stsz = child(moov, stbl!, 'stsz') ?? child(moov, stbl!, 'stz2');
+    const listed = times && stsz && u32(moov, stsz.start + 8) === times.pts.length;
+    const mvhd = child(moov, top, 'mvhd');
+    const { typical, fastest } = pace(shown, timescale);
     const fps = timescale / typical;
-    return {
-      fps,
-      maxFps: Math.max(fps, timescale / fastest),
-      shortest: shortest / timescale,
-      longest: longest / timescale,
-      rounding: rounding / timescale,
-      tick: 1 / timescale,
-      averageFps,
-      container: 'mp4',
-    };
+    return { fps, maxFps: Math.max(fps, timescale / fastest), frames: listed ? frameTimes(times.pts, timescale, edit, mvhd ? clock(moov, mvhd) : 0) : null, container: 'mp4' };
   }
   return null;
 }
@@ -291,17 +311,7 @@ export function webmRate(b: Uint8Array): FrameRate | null {
           if (cid.value === DEFAULT_DURATION) dur = v;
           q = cstart + cs.value;
         }
-        // detectFrameRate replaces these default-scale measurements with the file's actual timestamp scale.
-        if (type === 1) return dur > 0 ? {
-          fps: 1e9 / dur,
-          maxFps: 1e9 / dur,
-          shortest: dur / 1e9,
-          longest: dur / 1e9,
-          rounding: 0.001,
-          tick: 0.001,
-          averageFps: 1e9 / dur,
-          container: 'webm',
-        } : 'stop';
+        if (type === 1) return dur > 0 ? { fps: 1e9 / dur, maxFps: 1e9 / dur, frames: null, container: 'webm' } : 'stop';
       }
       if (size.unknown) return 'stop';
       p = end;
@@ -313,6 +323,9 @@ export function webmRate(b: Uint8Array): FrameRate | null {
 }
 
 const TRACK_NUMBER = 0xd7;
+const CODEC_ID = 0x86;
+const VP8 = 0x565f565038; // the text V_VP8
+const CONTENT_ENCODINGS = 0x6d80;
 const INFO = 0x1549a966;
 const TIMESTAMP_SCALE = 0x2ad7b1;
 const CLUSTER_TIME = 0xe7;
@@ -323,19 +336,21 @@ const OPENED = new Set([SEGMENT, INFO, TRACKS, TRACK_ENTRY, CLUSTER, BLOCK_GROUP
 const READ_STEP = 8 << 20;
 
 /**
- * Fastest rate from the times of a WebM's own frames. DefaultDuration is only one number: in a file with a variable
- * frame rate it is the average, and short flashes between long frames are missed at that rate.
+ * The times of a WebM's own frames, and the fastest rate from them. DefaultDuration is only one number: in a file with
+ * a variable frame rate it is the average, and short flashes between long frames are missed at that rate.
  */
-async function webmFastest(blob: Blob): Promise<{ maxFps: number; shortest: number; longest: number; rounding: number; tick: number; averageFps: number }> {
+async function webmFrames(blob: Blob): Promise<{ maxFps: number; frames: FrameTimes | null }> {
   let buf: Uint8Array = new Uint8Array(0);
   let at = 0; // where buf starts in the file
   let scale = 1e6; // nanoseconds in a tick
   let cluster = 0;
-  let number = 0;
-  let isVideo = false;
-  let video = -1;
+  let track = { number: 0, isVideo: false, vp8: false, encoded: false };
+  let video: typeof track | null = null;
+  let complete = true;
   const times: number[] = [];
-  for (let p = 0; p < blob.size; ) {
+  const shown: number[] = [];
+  let p = 0;
+  while (p < blob.size) {
     if (p < at || p + 64 > at + buf.length) {
       buf = await bytes(blob, p, p + READ_STEP);
       at = p;
@@ -350,36 +365,40 @@ async function webmFastest(blob: Blob): Promise<{ maxFps: number; shortest: numb
     if (id.value === TIMESTAMP_SCALE) scale = v;
     else if (id.value === CLUSTER_TIME) cluster = v;
     else if (id.value === TRACK_ENTRY) {
-      number = 0;
-      isVideo = false;
+      track = { number: 0, isVideo: false, vp8: false, encoded: false };
     } else if (id.value === TRACK_NUMBER || id.value === TRACK_TYPE) {
       // Either field can come first within a TrackEntry.
-      if (id.value === TRACK_NUMBER) number = v;
-      else isVideo = v === 1;
-      if (isVideo && number && video < 0) video = number;
-    } else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
-      const track = vint(buf, start, false);
-      if (track && track.value === video) times.push(cluster + (((buf[start + track.len] << 24) | (buf[start + track.len + 1] << 16)) >> 16));
+      if (id.value === TRACK_NUMBER) track.number = v;
+      else track.isVideo = v === 1;
+      if (track.isVideo && track.number) video ??= track;
+    } else if (id.value === CODEC_ID) track.vp8 = v === VP8;
+    else if (id.value === CONTENT_ENCODINGS) track.encoded = true;
+    else if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+      const owner = vint(buf, start, false);
+      if (owner && owner.value === video?.number) {
+        const q = start + owner.len;
+        const time = cluster + (((buf[q] << 24) | (buf[q + 1] << 16)) >> 16);
+        times.push(time);
+        if (buf[q + 2] & 0x06) complete = false; // several frames in one block, with one time
+        // VP8 can hold reference pictures that are never shown.
+        if (!video.vp8 || video.encoded || buf[q + 3] & 0x10) shown.push(time);
+      }
     }
     if (OPENED.has(id.value)) p = at + start;
     else if (size.unknown) break;
     else p = at + start + size.value;
   }
+  if (p < blob.size) complete = false;
   times.sort((a, b) => a - b); // stored in decoding order
   const entries = times.slice(1).map((t, i) => ({ count: 1, delta: t - times[i] })).filter((e) => e.delta > 0);
-  const tick = scale > 0 ? scale / 1e9 : 0.001;
-  if (!entries.length || !(scale > 0)) return { maxFps: 0, shortest: Infinity, longest: Infinity, rounding: Math.max(tick, 0.001), tick, averageFps: 0 };
+  const frames = complete && shown.length && scale > 0
+    ? { at: Float64Array.from(shown, (t) => (t * scale) / 1e9).sort(), from: 0, to: shown.length }
+    : null;
+  if (!entries.length || !(scale > 0)) return { maxFps: 0, frames };
   const second = 1e9 / scale;
-  const { typical, fastest, shortest, longest, rounding, averageFps } = pace(entries, second);
-  // Keep 0.4.5's 1 ms adjustment for the rate estimate. The separate rounding field is for short holds only.
-  return {
-    maxFps: second / (Math.min(typical, fastest) + second / 1000),
-    shortest: shortest / second,
-    longest: longest / second,
-    rounding: rounding / second,
-    tick,
-    averageFps,
-  };
+  const { typical, fastest } = pace(entries, second);
+  // Times are usually rounded to 1 ms, so a constant rate can look that much faster than it is.
+  return { maxFps: second / (Math.min(typical, fastest) + second / 1000), frames };
 }
 
 export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
@@ -387,17 +406,11 @@ export async function detectFrameRate(blob: Blob): Promise<FrameRate | null> {
     const head = await bytes(blob, 0, 16);
     if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
       const rate = webmRate(await bytes(blob, 0, 4 << 20));
-      if (!rate) return null;
-      const fastest = await webmFastest(blob);
-      return {
-        ...rate,
-        maxFps: Math.max(rate.fps, fastest.maxFps),
-        shortest: Number.isFinite(fastest.shortest) ? fastest.shortest : rate.shortest,
-        longest: Number.isFinite(fastest.longest) ? fastest.longest : rate.longest,
-        rounding: fastest.rounding,
-        tick: fastest.tick > 0 ? fastest.tick : rate.tick,
-        averageFps: fastest.averageFps > 0 ? fastest.averageFps : rate.averageFps,
-      };
+      const { maxFps, frames } = await webmFrames(blob);
+      if (rate) return { ...rate, maxFps: Math.max(rate.fps, maxFps), frames };
+      // A recording made in a browser gives no rate, only the time of each frame.
+      const length = frames ? frames.at[frames.to - 1] - frames.at[0] : 0;
+      return length > 0 ? { fps: (frames!.to - 1) / length, maxFps: Infinity, frames, container: 'webm' } : null;
     }
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     // walk the top level boxes by reading only their headers, then read moov whole

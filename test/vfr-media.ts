@@ -147,3 +147,21 @@ export function writeFastFlashClip(root: string, ext: 'webm' | 'mp4'): string {
     '-frames:v', String(frames), '-fps_mode', 'passthrough', ...output, file]);
   return file;
 }
+
+const NUMBER_WIDTH = 256;
+const NUMBER_HEIGHT = 64;
+
+/** Pictures that each carry their own number, as 16 dark or light columns. `pts` is an ffmpeg expression in 1/`clock` s. */
+export function writeNumberedClip(file: string, frames: number, pts: string, clock: number, output: string[]): string {
+  const raw = `${file}.gray`;
+  const pictures = Buffer.alloc(NUMBER_WIDTH * NUMBER_HEIGHT * frames);
+  for (let i = 0; i < frames; i++) {
+    const row = Buffer.alloc(NUMBER_WIDTH);
+    for (let x = 0; x < NUMBER_WIDTH; x++) row[x] = (i >> (15 - (x >> 4))) & 1 ? 200 : 40;
+    for (let y = 0; y < NUMBER_HEIGHT; y++) row.copy(pictures, (i * NUMBER_HEIGHT + y) * NUMBER_WIDTH);
+  }
+  writeFileSync(raw, pictures);
+  encode(['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', `${NUMBER_WIDTH}x${NUMBER_HEIGHT}`, '-r', '1000', '-i', raw,
+    '-vf', `settb=1/${clock},setpts='${pts}'`, '-fps_mode', 'passthrough', '-enc_time_base', `1:${clock}`, ...output, file]);
+  return file;
+}

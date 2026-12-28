@@ -1,4 +1,4 @@
-// Rounded container timestamps must not make a steady video look as though it has a short hold.
+// The page warns when a frame was not read, and only then: not for rounded container timestamps.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, openAsBlob, rmSync } from 'node:fs';
@@ -25,23 +25,14 @@ function assertPlainPass(page: Awaited<ReturnType<typeof dropFile>>): void {
   assert.deepEqual(page.errors, []);
   assert.equal(page.played, false);
   assert.equal(page.verdict, 'Pass', page.reasons);
-  assert.doesNotMatch(page.reasons, /frame holds vary|frames a second|frame rate could not/);
+  assert.doesNotMatch(page.reasons, /not read|frames a second|frame rate could not/);
 }
 
-function assertFastWarning(page: Awaited<ReturnType<typeof dropFile>>): void {
+function assertMissedWarning(page: Awaited<ReturnType<typeof dropFile>>, missed: number, frames: number): void {
   assert.deepEqual(page.errors, []);
   assert.equal(page.played, false);
   assert.equal(page.verdict, 'Warning', page.reasons);
-  assert.match(page.reasons, /frames a second/);
-  assert.doesNotMatch(page.reasons, /frame holds vary/);
-}
-
-function assertShortHoldWarning(page: Awaited<ReturnType<typeof dropFile>>, allowFastRate = false): void {
-  assert.deepEqual(page.errors, []);
-  assert.equal(page.played, false);
-  assert.equal(page.verdict, 'Warning', page.reasons);
-  // A coarse MP4 can also cross the release fast-rate threshold because its median hold is rounded.
-  assert.match(page.reasons, allowFastRate ? /frame holds vary|frames a second/ : /frame holds vary/);
+  assert.match(page.reasons, new RegExp(`${missed} of the video's ${frames} frames were not read`));
 }
 
 for (const [label, rate] of [
@@ -74,44 +65,43 @@ test('rounding: a steady 30 fps MP4 with timescale 1000 stays a plain pass', asy
 for (const ext of ['mp4', 'webm'] as const) {
   const label = ext === 'mp4' ? 'MP4' : 'WebM';
 
-  test(`rounding: a steady 120 fps ${label} sampled at 60 warns`, async (t) => {
+  test(`every frame of a steady 120 fps ${label} is read, and half of them are not at 60`, async (t) => {
     const root = temporaryRoot(t);
-    // One tick per frame in the MP4 makes the old time-domain allowance hide the rate exactly.
+    // One tick per frame in the MP4 is the coarsest clock that can hold this rate.
     const file = writeSteadyClip(root, '120', ext, ext === 'mp4' ? 120 : 1000);
     const rate = await measured(file);
     assert.equal(rate.container, ext);
     assert.ok(Math.abs(rate.fps - 120) < 0.02, `frame rate was ${rate.fps}`);
-    assert.ok(rate.shortest <= 1 / 120 + 0.000001, `shortest hold was ${rate.shortest}`);
-    for (const fps of [undefined, '60']) assertFastWarning(await dropFile(file, fps));
+    assertPlainPass(await dropFile(file));
+    assertMissedWarning(await dropFile(file, '60'), 15, 31);
   });
 
-  test(`rounding: a real 120 fps flash fails directly and warns at 60 in ${label}`, async (t) => {
+  test(`a real 120 fps flash fails in ${label}, and is never a pass at 60`, async (t) => {
     const root = temporaryRoot(t);
     const file = writeFastFlashClip(root, ext);
     const direct = await screen(file, { timeline: false, areaRule: 'frame', display: 'native' });
     assert.equal(direct.verdict, 'fail', JSON.stringify(direct.reasons));
-    const page = await dropFile(file, '60');
-    assert.deepEqual(page.errors, []);
-    assert.equal(page.played, false);
-    assert.notEqual(page.verdict, 'Pass', page.reasons);
-    assert.match(page.reasons, /frames a second/);
+    const auto = await dropFile(file);
+    assert.deepEqual(auto.errors, []);
+    assert.equal(auto.verdict, 'Fail', auto.reasons);
+    const slow = await dropFile(file, '60');
+    assert.equal(slow.played, false);
+    assert.notEqual(slow.verdict, 'Pass', slow.reasons);
+    assert.match(slow.reasons, /of the video's 240 frames were not read/);
   });
 
-  test(`rounding: steady 16 ms holds at 62.5 fps sampled at 60 warn in ${label}`, async (t) => {
+  test(`steady 16 ms holds are all read, and one of them is not at 60 in ${label}`, async (t) => {
     const root = temporaryRoot(t);
     const file = writeSteadyClip(root, '62.5', ext);
-    const rate = await measured(file);
-    assert.equal(rate.container, ext);
-    assert.ok(Math.abs(rate.shortest - 0.016) < 0.000001, `shortest hold was ${rate.shortest}`);
-    assertFastWarning(await dropFile(file, '60'));
+    assertPlainPass(await dropFile(file));
+    assertMissedWarning(await dropFile(file, '60'), 1, 31);
   });
 
-  test(`rounding: a real 20 ms hold in a 30 fps ${label} still warns`, async (t) => {
+  test(`a 20 ms hold in a 30 fps ${label} that was read needs no warning`, async (t) => {
     const root = temporaryRoot(t);
     const file = writeShortHoldClip(root, ext);
-    const rate = await measured(file);
-    assert.equal(rate.container, ext);
-    assert.ok(rate.shortest <= 0.020001, `shortest hold was ${rate.shortest}`);
-    assertShortHoldWarning(await dropFile(file, '30'), ext === 'mp4');
+    const { at } = (await measured(file)).frames!;
+    assert.ok(at.some((time, i) => time - at[i - 1] < 0.021), 'no short hold');
+    for (const fps of [undefined, '30']) assertPlainPass(await dropFile(file, fps));
   });
 }
