@@ -157,3 +157,52 @@ test('without the name of each frame the page goes by the frame rate, as before'
   const fast = await read(writeNumberedClip(join(root, 'fast.mp4'), 240, 'N*375', 90000, h264(90000)), firefox);
   assert.match(fast.reasons, /240\.00 frames a second .*could not confirm/);
 });
+
+// ---------------------------------------------------------------- fragmented MP4 in Chromium
+
+import { spawnSync } from 'node:child_process';
+import { openAsBlob } from 'node:fs';
+import { detectFrameRate } from '../web/src/framerate.ts';
+
+test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list does not cut frames after the first fragment', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-frag-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Several fragments (keyframe every 10 frames), B-frames for composition offsets, and initial
+  // samples in moov because empty_moov is not used.
+  const file = join(root, 'frag-bframes.mp4');
+  const r = spawnSync('ffmpeg', [
+    '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=30',
+    '-t', '3',
+    '-c:v', 'libx264', '-bf', '2', '-g', '10', '-pix_fmt', 'yuv420p',
+    '-movflags', 'frag_keyframe',
+    file,
+  ], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+
+  // How many frames the file really has, from ffprobe.
+  const probe = spawnSync('ffprobe', [
+    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+    '-of', 'csv=p=0', file,
+  ], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  const expected = probe.stdout.trim().split('\n').map(Number).filter((n) => !isNaN(n)).sort((a, b) => a - b);
+  assert.ok(expected.length > 20, `expected several fragments, got ${expected.length} frames`);
+
+  // What our reader returns.
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.ok(rate, 'no rate from fragmented file with initial samples');
+  assert.ok(rate!.frames, 'no frame times');
+  const { from, to, at } = rate!.frames!;
+  // The edit list must not cut off frames after the first fragment.
+  assert.equal(to - from, expected.length, `edit list shows ${to - from} of ${expected.length} frames (from=${from}, to=${to}, total=${at.length})`);
+
+  // In Chromium, every frame is reached by seeking. B-frames can make some frames hard to reach,
+  // as the existing HARD tests also find; what matters is that the edit list does not cut whole
+  // fragments off and that any missed frame is counted in a warning.
+  const result = await read(file);
+  assert.ok(result.numbers.length > expected.length / 2, `only ${result.numbers.length} of ${expected.length} frames read in Chromium`);
+  const missed = expected.length - result.numbers.length;
+  if (missed > 2) assert.match(result.reasons, new RegExp(`${missed} of the video's \\d+ frames`));
+  assert.doesNotMatch(result.reasons, /frame rate could not be read/);
+});

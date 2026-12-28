@@ -35,9 +35,12 @@ for (const rate of ['24', '30', '30000/1001', '60000/1001', '60']) {
   });
 }
 
-test('fragmented MP4 and unknown containers give no rate (the page then warns)', async () => {
+test('fragmented MP4 now gives its rate from the fragments, unknown containers still give none', async () => {
   const frag = make('rate-frag.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']);
-  assert.equal(await detectFrameRate(await openAsBlob(frag)), null);
+  const rate = await detectFrameRate(await openAsBlob(frag));
+  assert.ok(rate, 'fragmented MP4 should now give a rate');
+  assert.ok(Math.abs(rate!.fps - 30) < 0.01, `fps: ${rate!.fps}`);
+  assert.ok(rate!.frames, 'fragmented MP4 should give frame times');
   assert.equal(await detectFrameRate(new Blob([new Uint8Array(64)])), null);
 });
 
@@ -63,7 +66,9 @@ test('a cut MP4 is found by its sample tables, and data behind a whole one is no
 test('the cut check runs on fragmented MP4, and a clean box border is not called a cut', async () => {
   const frag = make('rate-frag-cut.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']);
   const data = Buffer.from(await (await openAsBlob(frag)).arrayBuffer());
-  assert.equal(await detectFrameRate(new Blob([data])), null); // no rate, as before
+  // The rate is now read from the fragments.
+  const rate = await detectFrameRate(new Blob([data]));
+  assert.ok(rate && Math.abs(rate.fps - 30) < 0.01, `fps: ${rate?.fps}`);
   // A fragmented recording stopped at a clean box border is not provably cut.
   assert.equal(await mp4CutShort(new Blob([data])), null);
   // Cut mid-box: a top level box declares bytes past the end, but with no readable sample table
@@ -217,13 +222,17 @@ test('a WebM with short frames between long ones is not taken for its average ra
   assert.equal(steady!.maxFps, steady!.fps);
 });
 
-test('fragmented MP4 with samples in the movie box still has unknown frame rate', async () => {
-  // Without empty_moov, the sample table describes only the first group of pictures.
-  // The first second plays at 24 fps and the rest at 48 fps.
+test('fragmented MP4 with samples in the movie box reads them together with the fragments', async () => {
+  // Without empty_moov, the sample table describes the first group of pictures and the fragments
+  // hold the rest. The first second plays at 24 fps and the rest at 48 fps.
   const file = make('rate-frag-initial.mp4', '48', [
     '-vf', 'setpts=N+min(N\\,24)', ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
   ]);
-  assert.equal(await detectFrameRate(await openAsBlob(file)), null);
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.ok(rate, 'should read a rate from moov samples plus fragments');
+  assert.ok(rate!.frames, 'should give frame times');
+  // The typical rate is the median: half the frames at 24 fps, half at 48 fps.
+  assert.ok(rate!.fps >= 24 && rate!.fps <= 48, `fps: ${rate!.fps}`);
 });
 
 test('three brief frames count even with other short frames between them', () => {
@@ -560,4 +569,583 @@ test('a sample description, a data reference or a chunk that is missing leaves t
     cutTrack({ kind: 'vide', chunks: [at], sizes }),
     cutTrack({ kind: 'soun', chunks: [], sizes: [] }),
   ], 2000)])), 'whole');
+});
+
+// ---------------------------------------------------------------- fragmented MP4 tests
+
+/** A tkhd box with the given track ID, version 0. */
+const fragTkhd = (id: number) => cutBox('tkhd', cutU32(0, 0, 0, id, 0, 0, 0, 0, 0, 0));
+
+/** An mdhd box with the given timescale, version 0. */
+const fragMdhd = (timescale: number) => cutBox('mdhd', cutU32(0, 0, 0, timescale, 0, 0));
+
+/** An hdlr box for a video track. */
+const fragVide = () => cutBox('hdlr', cutU32(0, 0), Buffer.from('vide'), cutU32(0, 0, 0));
+
+/** A trex box: track ID, default sample description index, duration, size, flags. */
+const fragTrex = (id: number, dur: number, size = 100, flags = 0) =>
+  cutBox('trex', cutU32(0, id, 1, dur, size, flags));
+
+/** A tfhd box: flags, track ID, then optional fields per the flags. */
+const fragTfhd = (flags: number, id: number, ...fields: number[]) =>
+  cutBox('tfhd', cutU32(flags, id), ...fields.map((f) => cutU32(f)));
+
+/** A tfdt box: version, then the base decode time (u32 for v0, u64 for v1). */
+const fragTfdt = (version: number, time: number) =>
+  version === 0
+    ? cutBox('tfdt', cutU32(0, time))
+    : cutBox('tfdt', Buffer.from([1, 0, 0, 0]), cutU32(Math.floor(time / 2 ** 32), time >>> 0));
+
+/** A trun box. `flags` uses the standard trun flag bits; `samples` are the per-sample fields. */
+const fragTrun = (version: number, flags: number, count: number, ...sampleFields: number[]) =>
+  cutBox('trun', Buffer.from([version, (flags >> 16) & 0xff, (flags >> 8) & 0xff, flags & 0xff]), cutU32(count), ...sampleFields.map((f) => cutU32(f)));
+
+/**
+ * A fragmented MP4 file: ftyp, moov (with mvex/trex and one video trak), then the given moof boxes.
+ * The video trak has the given timescale and track ID, and optional initial samples in its stbl.
+ */
+const fragFile = (o: {
+  timescale?: number;
+  trackId?: number;
+  trexDur?: number;
+  initialDurations?: number[];
+  initialOffsets?: number[];
+  /** An edit list with one entry: where the video starts (media ticks) and how much of it is shown (movie ticks). */
+  edit?: { start: number; length: number };
+  moofs: Buffer[];
+  extraTopLevel?: Buffer[];
+}): Buffer => {
+  const timescale = o.timescale ?? 1000;
+  const trackId = o.trackId ?? 1;
+  const ftyp = cutBox('ftyp', Buffer.from('isom'), cutU32(0), Buffer.from('isom'));
+  const trex = fragTrex(trackId, o.trexDur ?? 0);
+  const mvex = cutBox('mvex', trex);
+  const stblParts: Buffer[] = [];
+  if (o.initialDurations) {
+    stblParts.push(cutFull('stsd', cutU32(1), cutDesc('vide', 1)));
+    stblParts.push(cutBox('stts', cutU32(0, o.initialDurations.length, ...o.initialDurations.flatMap((d) => [1, d]))));
+    if (o.initialOffsets) {
+      stblParts.push(cutBox('ctts', cutU32(0, o.initialOffsets.length, ...o.initialOffsets.flatMap((d) => [1, d]))));
+    }
+    stblParts.push(cutFull('stsz', cutU32(0, o.initialDurations.length), ...o.initialDurations.map(() => cutU32(100))));
+    stblParts.push(cutFull('stsc', cutU32(1, 1, o.initialDurations.length, 1)));
+    stblParts.push(cutFull('stco', cutU32(1, 0)));
+  }
+  const stbl = cutBox('stbl', ...stblParts);
+  const minf = cutBox('minf', stbl);
+  const mdia = cutBox('mdia', fragMdhd(timescale), fragVide(), minf);
+  // Version 0 elst, one entry at normal speed (rate 0x00010000): segment duration, media time, rate.
+  const edts = o.edit ? cutBox('edts', cutFull('elst', cutU32(1, o.edit.length, o.edit.start, 0x00010000))) : undefined;
+  const trak = cutBox('trak', fragTkhd(trackId), ...(edts ? [edts] : []), mdia);
+  const mvhd = cutBox('mvhd', cutU32(0, 0, 0, 1000, 0, 0));
+  const moov = cutBox('moov', mvhd, trak, mvex);
+  return Buffer.concat([ftyp, moov, ...(o.extraTopLevel ?? []), ...o.moofs]);
+};
+
+test('fragmented MP4: trex default duration gives every frame the same time step', async () => {
+  // trex says every sample lasts 40 ticks on a 1000 ticks/s clock: 25 fps.
+  // One moof, one traf, one trun with no per-sample fields: 10 samples at the default duration.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 10), // no data_offset, no per-sample fields
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate, 'no rate');
+  assert.equal(rate!.fps, 25);
+  assert.equal(rate!.maxFps, 25);
+  assert.deepEqual(round(rate!.frames?.at), Array.from({ length: 10 }, (_, i) => i * 0.04));
+});
+
+test('fragmented MP4: tfhd default duration overrides trex', async () => {
+  // trex says 40, tfhd says 50: the tfhd value wins for this fragment.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0x000008, 1, 50), // default-sample-duration-present, duration=50
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 5),
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.equal(rate!.fps, 20); // 1000/50
+  assert.deepEqual(round(rate!.frames?.at), [0, 0.05, 0.1, 0.15, 0.2]);
+});
+
+test('fragmented MP4: trun per-sample durations override the defaults', async () => {
+  // trun carries its own durations: 40, 40, 80, 40.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(0, 0),
+      fragTrun(0, 0x000100, 4, 40, 40, 80, 40), // sample-duration-present
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.deepEqual(round(rate!.frames?.at), [0, 0.04, 0.08, 0.16]);
+});
+
+test('fragmented MP4: tfdt version 1 gives a 64-bit base decode time', async () => {
+  // tfdt v1 with a base time of 2^32 + 100: the first frame starts there.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(1, 2 ** 32 + 100),
+      fragTrun(0, 0, 3),
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  const at = round(rate!.frames?.at);
+  assert.ok(Math.abs(at[0] - (2 ** 32 + 100) / 1000) < 1e-6, `first at ${at[0]}`);
+  assert.ok(Math.abs(at[1] - (2 ** 32 + 140) / 1000) < 1e-6, `second at ${at[1]}`);
+});
+
+test('fragmented MP4: trun version 1 has signed composition offsets, version 0 unsigned', async () => {
+  // Three samples at dts 0, 40, 80. Composition offsets shift when they are shown.
+  // Version 1: offsets are signed, so -40 moves the second frame before the first.
+  // Fields are interleaved per sample: dur0, cto0, dur1, cto1, dur2, cto2.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(0, 0),
+      fragTrun(1, 0x000100 | 0x000800, 3,
+        40, 40,   // sample 0: dur=40, cto=40
+        40, -40,  // sample 1: dur=40, cto=-40 (signed in v1)
+        40, 0,    // sample 2: dur=40, cto=0
+      ),
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  // dts: 0, 40, 80. pts = dts + cto: 40, 0, 80. Sorted: 0, 40, 80.
+  assert.deepEqual(round(rate!.frames?.at), [0, 0.04, 0.08]);
+});
+
+test('fragmented MP4: several truns in one traf accumulate decode time', async () => {
+  // Two truns in one traf: first has 2 samples, second has 3. No tfdt on the second trun.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 2), // 2 samples at default duration
+      fragTrun(0, 0, 3), // 3 more samples, dts continues
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.deepEqual(round(rate!.frames?.at), [0, 0.04, 0.08, 0.12, 0.16]);
+});
+
+test('fragmented MP4: several trafs in one moof, only the video track is read', async () => {
+  // Two trafs: one for track 1 (video), one for track 2 (audio, different track ID).
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 2), // audio track, skipped
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 100),
+    ),
+    cutBox('traf',
+      fragTfhd(0, 1), // video track
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 5),
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.equal(rate!.frames?.at.length, 5); // only the video track's 5 samples
+});
+
+test('fragmented MP4: several moof boxes accumulate', async () => {
+  // Two separate moof boxes, each with one traf and one trun.
+  const moof1 = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 3)));
+  const moof2 = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 120), fragTrun(0, 0, 2)));
+  const file = fragFile({ trexDur: 40, moofs: [moof1, moof2] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.deepEqual(round(rate!.frames?.at), [0, 0.04, 0.08, 0.12, 0.16]);
+});
+
+test('fragmented MP4: a tfdt that goes back before a frame already read gives no rate', async () => {
+  // The first moof reads 5 samples of 40 ticks, so the next decode time is 200. A second moof
+  // whose tfdt starts at 100 contradicts the frames already read: the times cannot be trusted,
+  // so the old behaviour stays (no rate, even sampling and the warning).
+  const moof1 = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const back = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 100), fragTrun(0, 0, 3)));
+  assert.equal(await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [moof1, back] })])), null);
+  // The same second moof continuing exactly where the first ended is read as before.
+  const on = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 200), fragTrun(0, 0, 3)));
+  const rate = await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [moof1, on] })]));
+  assert.ok(rate);
+  assert.equal(rate!.frames?.at.length, 8);
+});
+
+test('fragmented MP4: an edit list that ends before the last fragment frame gives no rate', async () => {
+  // Ten frames at 0, 40, ... 360 ticks. An edit list is written before the fragments exist and
+  // cannot know how long the video becomes: one that ends at 200 ticks would leave the last four
+  // frames out without a word, so the old behaviour stays (no rate, even sampling and the warning).
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 10)));
+  const cut = fragFile({ trexDur: 40, edit: { start: 0, length: 200 }, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([cut])), null);
+  // One frame left out is what rounding the end costs and is allowed; an edit list that covers
+  // every frame is read as before.
+  const one = await detectFrameRate(new Blob([fragFile({ trexDur: 40, edit: { start: 0, length: 320 }, moofs: [moof] })]));
+  assert.ok(one);
+  assert.equal(one!.frames!.to - one!.frames!.from, 9);
+  const whole = await detectFrameRate(new Blob([fragFile({ trexDur: 40, edit: { start: 0, length: 1000 }, moofs: [moof] })]));
+  assert.ok(whole);
+  assert.equal(whole!.frames!.to - whole!.frames!.from, 10);
+});
+
+test('fragmented MP4: sidx and styp boxes between fragments are skipped', async () => {
+  const sidx = cutBox('sidx', cutU32(0, 1, 1, 0, 0, 0));
+  const styp = cutBox('styp', Buffer.from('msdh'), cutU32(0), Buffer.from('msdh'));
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const file = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [sidx, styp] });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.equal(rate!.frames?.at.length, 5);
+});
+
+test('fragmented MP4: initial samples in moov combine with fragment samples', async () => {
+  // Two initial samples in moov's stbl (40 ticks each), then a moof with 3 more samples.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(0, 80), // continues after the 2 initial samples (2 * 40 = 80)
+      fragTrun(0, 0, 3),
+    ),
+  );
+  const file = fragFile({
+    trexDur: 40,
+    initialDurations: [40, 40],
+    moofs: [moof],
+  });
+  const rate = await detectFrameRate(new Blob([file]));
+  assert.ok(rate);
+  assert.deepEqual(round(rate!.frames?.at), [0, 0.04, 0.08, 0.12, 0.16]);
+});
+
+test('fragmented MP4: a truncated trun gives no rate, keeping the old behaviour', async () => {
+  // trun claims 10 samples with per-sample durations but only has room for 2.
+  const truncatedTrun = cutBox('trun',
+    Buffer.from([0, 0, 0x01, 0x00]), // version 0, sample-duration-present
+    cutU32(10), // claims 10 samples
+    cutU32(40), cutU32(40), // only 2 durations present
+  );
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), truncatedTrun));
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: a moof with no video traf gives no rate', async () => {
+  // The only traf is for track 2, not the video track 1.
+  const moof = cutBox('moof',
+    cutBox('traf', fragTfhd(0, 2), fragTfdt(0, 0), fragTrun(0, 0, 5)),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: no duration from trun, tfhd or trex gives no rate', async () => {
+  // trex has duration 0, tfhd has no duration flag, trun has no per-sample durations.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1), // no default-sample-duration-present
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 5), // no per-sample durations
+    ),
+  );
+  const file = fragFile({ trexDur: 0, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: a truncated tfhd gives no rate', async () => {
+  // tfhd claims default-sample-duration-present but the field is missing.
+  const badTfhd = cutBox('tfhd', cutU32(0x000008, 1)); // flag set, no duration field
+  const moof = cutBox('moof', cutBox('traf', badTfhd, fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: too many samples gives no rate', async () => {
+  // A trun claiming more than the 1M sample limit.
+  const moof = cutBox('moof',
+    cutBox('traf',
+      fragTfhd(0, 1),
+      fragTfdt(0, 0),
+      fragTrun(0, 0, 1_000_001),
+    ),
+  );
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: real ffmpeg files match ffprobe packet times', async () => {
+  // Make a real fragmented MP4 with ffmpeg and compare every frame time with ffprobe.
+  // packet=pts_time reads from the container, as this code does, rather than from decoded frames.
+  for (const fragFlags of ['frag_keyframe+empty_moov', 'frag_keyframe', 'frag_keyframe+empty_moov+default_base_moof']) {
+    const file = make(`rate-frag-${fragFlags.replace(/\+/g, '_')}.mp4`, '30', [
+      '-c:v', 'libx264', '-bf', '2', '-g', '15', '-pix_fmt', 'yuv420p',
+      '-movflags', fragFlags,
+    ]);
+    const rate = await detectFrameRate(await openAsBlob(file));
+    assert.ok(rate, `${fragFlags}: no rate`);
+    assert.ok(rate!.frames, `${fragFlags}: no frame times`);
+    // Compare with ffprobe packet times (container level, sorted into display order).
+    const probe = spawnSync('ffprobe', [
+      '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+      '-of', 'csv=p=0', file,
+    ], { encoding: 'utf8' });
+    assert.equal(probe.status, 0, probe.stderr);
+    const expected = probe.stdout.trim().split('\n').map(Number).filter((n) => !isNaN(n)).sort((a, b) => a - b);
+    const actual = Array.from(rate!.frames!.at.slice(rate!.frames!.from, rate!.frames!.to)).sort((a, b) => a - b);
+    // The container can hold one more packet than ffprobe reports when the last packet sits exactly
+    // at the duration boundary; compare the frames both sides agree on.
+    const n = Math.min(actual.length, expected.length);
+    assert.ok(Math.abs(actual.length - expected.length) <= 1, `${fragFlags}: frame count ${actual.length} vs ${expected.length}`);
+    for (let i = 0; i < n; i++) {
+      assert.ok(Math.abs(actual[i] - expected[i]) < 0.001, `${fragFlags}: frame ${i}: ${actual[i]} vs ${expected[i]}`);
+    }
+  }
+});
+
+test('ordinary MP4 with trailing junk after the last box still gives its rate', async () => {
+  // detectFrameRate used to return mp4Rate as soon as moov was read. Walking to the end of the
+  // file first let a few junk bytes after the last box spoil an ordinary file.
+  const file = make('rate-trailing-junk.mp4', '24', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart']);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  // Three junk bytes: too few for a box header.
+  const withJunk = Buffer.concat([data, Buffer.from([0x00, 0x00, 0x00])]);
+  const rate = await detectFrameRate(new Blob([withJunk]));
+  assert.ok(rate, 'trailing junk must not spoil an ordinary MP4');
+  assert.ok(Math.abs(rate!.fps - 24) < 0.01, `fps: ${rate!.fps}`);
+});
+
+test('fragmented MP4: a moof whose children do not fill it exactly gives no rate', async () => {
+  // The traf box claims to be larger than the moof that holds it: the moof is damaged and must
+  // not be read in part as if it were complete.
+  const traf = cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5));
+  // Patch the traf size to run past the end of the moof.
+  const badTraf = Buffer.from(traf);
+  badTraf.writeUInt32BE(traf.length + 100, 0);
+  const moof = cutBox('moof', badTraf);
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: a traf whose children do not fill it exactly gives no rate', async () => {
+  // Leftover bytes inside the traf that are too small for a box header.
+  const trafPayload = Buffer.concat([
+    fragTfhd(0, 1),
+    fragTfdt(0, 0),
+    fragTrun(0, 0, 5),
+    Buffer.from([0x00, 0x00, 0x00]), // 3 leftover bytes
+  ]);
+  const traf = cutBox('traf', trafPayload);
+  const moof = cutBox('moof', traf);
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+test('fragmented MP4: a broken top-level box after moov gives no rate', async () => {
+  // A box header that declares more bytes than the file holds, after a fragmented moov.
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const file = fragFile({ trexDur: 40, moofs: [moof] });
+  // Append a box header claiming 1000 bytes when only 8 are left.
+  const broken = Buffer.concat([file, cutU32(1000), Buffer.from('junk')]);
+  assert.equal(await detectFrameRate(new Blob([broken])), null);
+});
+
+test('fragmented MP4: a damaged stts count of four billion gives no rate instead of freezing', async () => {
+  // The stts entry count is 0xffffffff: expanding it would hang the page.
+  const ftyp = cutBox('ftyp', Buffer.from('isom'), cutU32(0), Buffer.from('isom'));
+  const stts = cutBox('stts', cutU32(0, 1, 0xffffffff, 40));
+  const stbl = cutBox('stbl', stts);
+  const minf = cutBox('minf', stbl);
+  const mdia = cutBox('mdia', fragMdhd(1000), fragVide(), minf);
+  const trak = cutBox('trak', fragTkhd(1), mdia);
+  const mvex = cutBox('mvex', fragTrex(1, 40));
+  const mvhd = cutBox('mvhd', cutU32(0, 0, 0, 1000, 0, 0));
+  const moov = cutBox('moov', mvhd, trak, mvex);
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const file = Buffer.concat([ftyp, moov, moof]);
+  const start = Date.now();
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+  assert.ok(Date.now() - start < 5000, 'must not hang on a damaged stts count');
+});
+
+test('fragmented MP4: mvex present but no moof box at all gives no rate', async () => {
+  // The file claims to be fragmented but has no fragments: the frames are not there.
+  const ftyp = cutBox('ftyp', Buffer.from('isom'), cutU32(0), Buffer.from('isom'));
+  const stbl = cutBox('stbl');
+  const minf = cutBox('minf', stbl);
+  const mdia = cutBox('mdia', fragMdhd(1000), fragVide(), minf);
+  const trak = cutBox('trak', fragTkhd(1), mdia);
+  const mvex = cutBox('mvex', fragTrex(1, 40));
+  const mvhd = cutBox('mvhd', cutU32(0, 0, 0, 1000, 0, 0));
+  const moov = cutBox('moov', mvhd, trak, mvex);
+  const file = Buffer.concat([ftyp, moov]);
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+});
+
+// ---------------------------------------------------------------- sidx, moof budget and field bounds (review round 3)
+
+/** A sidx box: version 0 or 1, first_offset, and references of [reference_type, referenced_size]. */
+const fragSidx = (version: number, firstOffset: number, refs: [number, number][], reserved = 0) => {
+  const head = version === 1
+    ? cutU32(0x01000000, 1, 1000, 0, 0, Math.floor(firstOffset / 2 ** 32), firstOffset >>> 0, (reserved << 16) | refs.length)
+    : cutU32(0, 1, 1000, 0, firstOffset, (reserved << 16) | refs.length);
+  const body = refs.map(([type, size]) => cutU32(((type << 31) | size) >>> 0, 1000, 0));
+  return cutBox('sidx', head, ...body);
+};
+
+/** The top level boxes of an MP4 file, with their byte ranges. */
+function topLevelBoxes(b: Buffer): { type: string; start: number; end: number }[] {
+  const out: { type: string; start: number; end: number }[] = [];
+  let p = 0;
+  while (p + 8 <= b.length) {
+    let size = b.readUInt32BE(p);
+    const type = b.toString('latin1', p + 4, p + 8);
+    let head = 8;
+    if (size === 1) {
+      size = Number(b.readBigUInt64BE(p + 8));
+      head = 16;
+    } else if (size === 0) size = b.length - p;
+    if (size < head || p + size > b.length) break;
+    out.push({ type, start: p, end: p + size });
+    p += size;
+  }
+  return out;
+}
+
+test('fragmented MP4: a sidx that lists segments past the end of the file proves a cut', async () => {
+  // One moof after the sidx. A reference that covers exactly the moof reaches the end of the file
+  // and proves nothing; one byte more reaches past it, and the file itself declares bytes missing.
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const whole = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, moof.length]])] });
+  assert.equal(await mp4CutShort(new Blob([whole])), null);
+  const short = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, moof.length + 1]])] });
+  assert.equal(await mp4CutShort(new Blob([short])), 'cut');
+  // Version 1 (64-bit earliest time and first_offset) says the same.
+  const short1 = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(1, 0, [[0, moof.length + 1]])] });
+  assert.equal(await mp4CutShort(new Blob([short1])), 'cut');
+  // A nested sidx reference (type 1) counts the same way, by size.
+  const nested = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[1, moof.length + 1]])] });
+  assert.equal(await mp4CutShort(new Blob([nested])), 'cut');
+  // first_offset counts from the end of the sidx box too.
+  const offset = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 100, [[0, moof.length]])] });
+  assert.equal(await mp4CutShort(new Blob([offset])), 'cut');
+});
+
+test('fragmented MP4: an odd sidx box says nothing, even when a lenient read would reach past the end', async () => {
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), fragTrun(0, 0, 5)));
+  const huge = moof.length + 1000;
+  // The count names two references but the box holds one: not read at all.
+  const truncated = cutBox('sidx', cutU32(0, 1, 1000, 0, 0, 2), cutU32((0 << 31) | huge, 1000, 0));
+  assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [truncated] })])), null);
+  // A nonzero reserved field.
+  const reserved = fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [fragSidx(0, 0, [[0, huge]], 1)] });
+  assert.equal(await mp4CutShort(new Blob([reserved])), null);
+  // A version above 1.
+  const v2 = cutBox('sidx', Buffer.from([2, 0, 0, 0]), cutU32(1, 1000, 0, 0, 1), cutU32(huge, 1000, 0));
+  assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [v2] })])), null);
+  // Extra bytes after the references.
+  const padded = Buffer.concat([fragSidx(0, 0, [[0, huge]]), Buffer.alloc(4)]);
+  const paddedBox = cutBox('sidx', padded.subarray(8));
+  assert.equal(await mp4CutShort(new Blob([fragFile({ trexDur: 40, moofs: [moof], extraTopLevel: [paddedBox] })])), null);
+});
+
+test('fragmented MP4: more than 100,000 moof boxes give no rate, keeping the old behaviour', async () => {
+  // A degenerate file with a fragment per sample: 100,001 moof boxes, one sample each at the trex
+  // default duration. Reading them all would serialize hundreds of thousands of small reads before
+  // any frame is screened, so the budget stops the walk before any fragment is read.
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTrun(0, 0, 1)));
+  const head = fragFile({ trexDur: 40, moofs: [] });
+  const file = Buffer.alloc(head.length + moof.length * 100_001);
+  head.copy(file, 0);
+  for (let i = 0; i < 100_001; i++) moof.copy(file, head.length + i * moof.length);
+  assert.equal(await detectFrameRate(new Blob([file])), null);
+  // One moof fewer is under the budget and read as before.
+  const under = Buffer.alloc(head.length + moof.length * 100_000);
+  head.copy(under, 0);
+  for (let i = 0; i < 100_000; i++) moof.copy(under, head.length + i * moof.length);
+  const rate = await detectFrameRate(new Blob([under]));
+  assert.ok(rate, '100,000 moof boxes are within the budget');
+  assert.equal(rate!.frames?.at.length, 100_000);
+});
+
+test('fragmented MP4: a tfhd whose skipped optional fields run past the box end gives no rate', async () => {
+  // tfhd declares a base_data_offset (flag 0x000001) but the box ends after the track ID: the
+  // cursor would advance past the end unchecked and the fragment would be read with defaults.
+  const noBase = cutBox('moof', cutBox('traf', fragTfhd(0x000001, 1), fragTrun(0, 0, 5)));
+  assert.equal(await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [noBase] })])), null);
+  // The same with a sample_description_index (flag 0x000002) declared and absent.
+  const noIndex = cutBox('moof', cutBox('traf', fragTfhd(0x000002, 1), fragTrun(0, 0, 5)));
+  assert.equal(await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [noIndex] })])), null);
+  // Both fields present and inside the box are read as before.
+  const full = cutBox('moof', cutBox('traf', fragTfhd(0x000003, 1, 0, 0, 1), fragTrun(0, 0, 5)));
+  const rate = await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [full] })]));
+  assert.ok(rate);
+  assert.equal(rate!.frames?.at.length, 5);
+});
+
+test('fragmented MP4: a trun whose skipped sample fields run past the box end gives no rate', async () => {
+  // trun carries per-sample sizes and flags (fields the reader only skips) for 2 samples, but the
+  // box holds one sample's fields. Every field, skipped or read, is checked against the box end.
+  const truncated = cutBox('trun',
+    Buffer.from([0, 0, 0x06, 0x00]), // version 0, sample-size and sample-flags present
+    cutU32(2), // claims 2 samples
+    cutU32(100, 0x01010000), // only one sample's size and flags
+  );
+  const moof = cutBox('moof', cutBox('traf', fragTfhd(0, 1), fragTfdt(0, 0), truncated));
+  assert.equal(await detectFrameRate(new Blob([fragFile({ trexDur: 40, moofs: [moof] })])), null);
+});
+
+test('a real fragmented MP4 with a sidx is not called cut when whole, and is called cut when a listed segment is missing', async () => {
+  // Several segments, made with ffmpeg on the CI runner. dash writes a sidx before each segment;
+  // global_sidx writes one sidx at the start listing every segment.
+  for (const flags of ['dash+frag_keyframe', 'frag_keyframe+empty_moov+global_sidx']) {
+    const file = make(`rate-sidx-${flags.replace(/\+/g, '_')}.mp4`, '30', [
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', flags,
+    ]);
+    const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+    const boxes = topLevelBoxes(data);
+    assert.ok(boxes.filter((b) => b.type === 'sidx').length >= 1, `${flags}: no sidx box`);
+    assert.ok(boxes.filter((b) => b.type === 'moof').length >= 3, `${flags}: not several segments`);
+    // Whole: every segment the sidx lists is inside the file.
+    assert.equal(await mp4CutShort(new Blob([data])), null, `${flags}: a whole file must not be called cut`);
+    // The last segment removed at a box border (its moof and mdat gone): the sidx still lists it.
+    const lastMoof = boxes.map((b) => b.type).lastIndexOf('moof');
+    const cut = data.subarray(0, boxes[lastMoof].start);
+    assert.equal(await mp4CutShort(new Blob([cut])), 'cut', `${flags}: a listed segment missing must be called cut`);
+  }
+});
+
+test('a dash recording stopped exactly between two segments is not provably cut', async () => {
+  // dash writes a sidx before each segment. Removing the last whole segment, sidx included, leaves
+  // every remaining sidx satisfied: a clean box border proves nothing missing, so the file may pass.
+  const file = make('rate-sidx-clean-stop.mp4', '30', [
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', 'dash+frag_keyframe',
+  ]);
+  const data = Buffer.from(await (await openAsBlob(file)).arrayBuffer());
+  const boxes = topLevelBoxes(data);
+  const lastSidx = boxes.map((b) => b.type).lastIndexOf('sidx');
+  assert.ok(lastSidx > 0, 'no sidx box');
+  const stopped = data.subarray(0, boxes[lastSidx].start);
+  assert.equal(await mp4CutShort(new Blob([stopped])), null);
+  // But stopping after the last sidx, before the segment it lists, is provably cut.
+  const lastMoof = boxes.map((b) => b.type).lastIndexOf('moof');
+  const cut = data.subarray(0, boxes[lastMoof].start);
+  assert.equal(await mp4CutShort(new Blob([cut])), 'cut');
 });
