@@ -267,3 +267,21 @@ test('a video that switches between black and transparent is screened over white
   assert.deepEqual(page.errors, []);
   assert.equal(page.verdict, 'Fail');
 });
+
+test('dropping several files says only the first was screened, naming it', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const gif = (await readFile(await writeClip('pass-full-2hz', '.gif'))).toString('base64');
+  const mp4 = (await readFile(await writeClip('pass-full-2hz', '.mp4'))).toString('base64');
+  await page.goto(`${base}/index.html`);
+  await page.evaluate(({ gifB64, mp4B64 }) => {
+    const data = new DataTransfer();
+    const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    data.items.add(new File([bytes(gifB64)], 'first.gif', { type: 'image/gif' }));
+    data.items.add(new File([bytes(mp4B64)], 'second.mp4', { type: 'video/mp4' }));
+    document.body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+  }, { gifB64: gif, mp4B64: mp4 });
+  await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
+  const mediaLine = (await page.textContent('#media-line')) ?? '';
+  assert.match(mediaLine, /Only the first of 2 dropped files was screened: first\.gif/);
+  await page.close();
+});

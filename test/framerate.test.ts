@@ -5,6 +5,7 @@ import { openAsBlob } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { OUT } from './helpers.ts';
+import { passthroughArgs } from '../src/node/ffmpeg.ts';
 import { detectFrameRate, mp4CutShort, mp4Rate } from '../web/src/framerate.ts';
 import { timedRgbFrameHeader, timedRgbHeader } from '../src/node/timed-rgb.ts';
 
@@ -219,7 +220,7 @@ test('fragmented MP4 with samples in the movie box still has unknown frame rate'
   // Without empty_moov, the sample table describes only the first group of pictures.
   // The first second plays at 24 fps and the rest at 48 fps.
   const file = make('rate-frag-initial.mp4', '48', [
-    '-vf', 'setpts=N+min(N\\,24)', '-vsync', 'passthrough', '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
+    '-vf', 'setpts=N+min(N\\,24)', ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-g', '24', '-movflags', 'frag_keyframe',
   ]);
   assert.equal(await detectFrameRate(await openAsBlob(file)), null);
 });

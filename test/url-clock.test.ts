@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeClip } from './helpers.ts';
@@ -40,7 +41,7 @@ test('a playback rate that the page changes later counts from then on', () => {
 });
 
 test('a paused video stays still while the same clip loops at its chosen speed', async () => {
-  const clip = (await writeClip('fail-full-4hz', '.mp4')).split('/').pop();
+  const clip = basename(await writeClip('fail-full-4hz', '.mp4'));
   const reports = ['', 'v.playbackRate = 0.5; v.play()', 'v.play()'].map((setup, i) => {
     const file = page(`clock-video-${i}`, `<video id="v" muted loop src="${clip}" style="width:100%;height:100%;object-fit:fill"></video>
       <script>v.onloadedmetadata = () => { v.currentTime = v.duration - 0.4; ${setup} }</script>`);
