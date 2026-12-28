@@ -109,7 +109,8 @@ test('without the name of each frame the page goes by the frame rate, as before'
   const firefox = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
   const steady = await read(writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, h264(1000)), firefox);
   assert.doesNotMatch(steady.reasons, /not read|its frame rate/);
-  assert.deepEqual(steady.numbers, Array.from({ length: 60 }, (_, i) => i));
+  // Every frame is asked for once. Which one came up cannot be checked without its name.
+  assert.deepEqual(steady.times.map((t) => Math.round(t * 1000)), Array.from({ length: 60 }, (_, i) => i * 40));
   const fast = await read(writeNumberedClip(join(root, 'fast.mp4'), 240, 'N*375', 90000, h264(90000)), firefox);
   assert.match(fast.reasons, /240\.00 frames a second .*could not confirm/);
 });
