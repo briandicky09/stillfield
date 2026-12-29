@@ -7,7 +7,7 @@ import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
-import { parseDisplay, pngFiles } from './node/sources.ts';
+import { isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -128,6 +128,12 @@ function checkoutHasCommit(sha: string): boolean {
 async function screenFromCommit(file: string, sha: string, options: Parameters<typeof screen>[1]): Promise<Report> {
   const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`could not read ${file} from ${sha}: ${r.stderr.toString().trim()}`);
+  if (isLfsPointer(r.stdout)) {
+    throw new Error(
+      'this file is in Git LFS, and the checkout does not have the commit of the pull request. ' +
+      'With the pull_request event, give actions/checkout "fetch-depth: 2" and "lfs: true". With pull_request_target, files in Git LFS cannot be screened',
+    );
+  }
   const root = mkdtempSync(join(tmpdir(), 'stillfield-action-'));
   try {
     const destination = resolve(root, file);
