@@ -1,4 +1,4 @@
-// The Stillfield page. Media is decoded here frame by frame (seeking, never playing) and screened in a worker.
+// The Stillfield page. Media is decoded here frame by frame (never playing) and screened in a worker.
 import { damagedGifMessage, decodeGif, loopGifFrames, CLIPS } from '../../src/core/index.ts';
 import type { Report, WorstWindow } from '../../src/core/index.ts';
 import { fmtTime as fmt } from '../../src/core/format.ts';
@@ -7,6 +7,7 @@ import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
 import { cutShort, detectFrameRate, type CutShort } from './framerate.ts';
 import { ownRateText } from './messages.ts';
+import { decodeVideo } from './decode.ts';
 import { FrameReader } from './seek.ts';
 import type { Reason } from '../../src/core/index.ts';
 
@@ -254,9 +255,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         await throwIfUnreadable(blob, err);
       }
     }
-    // The page never plays the video, so it reads the time of every frame from the container and seeks to each of them.
-    // When it cannot, or another rate is chosen, it samples at an even rate.
-    const rate = await detectFrameRate(blob);
+    const decode = s.fps === 'auto' && typeof VideoDecoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+    const rate = await detectFrameRate(blob, decode);
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
     const cut = rate?.container === 'webm' ? (rate.cut ? 'short' : null) : await cutShort(blob);
@@ -269,6 +269,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       // The length in the header can be too short. Chromium finds that out when it reads the end.
       await seekTo(duration);
       duration = v.duration;
+      // The decoder compares its first picture to the element, which is now at the end.
+      if (rate?.samples && !isCut && duration <= MAX_SECONDS) await seekTo(0);
     }
     const measured = duration;
     // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
@@ -282,15 +284,6 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
-    let reader = frames
-      ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
-          await seekTo(t);
-          const frame = shownFrame(v);
-          frame?.close();
-          return frame && frame.timestamp / 1e6;
-        })
-      : null;
-    if (!(await reader?.begin(initialTime))) reader = null;
     const display = displayFor(s.display, W, H, 'video');
     // frames are drawn at the display size, capped at 1280 px wide (the analysis grid follows the display size)
     const k = Math.min(1, 1280 / display.width);
@@ -298,35 +291,6 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const fh = Math.max(2, Math.round(display.height * k));
     const start = { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area } as const;
     const media = { source: name, kind: 'video', width: W, height: H } as const;
-    const lateStart = reader?.lateStart ?? null;
-    if (lateStart !== null) {
-      release();
-      const notes = extraFilesNote ? [extraFilesNote] : [];
-      extraFilesNote = '';
-      const s3 = (t: number) => +t.toFixed(3);
-      const message = `No frame starts before ${s3(total)} s in this browser. The first frame starts at ${s3(lateStart)} s. ${cli}`;
-      runJob(signal, async (w) => {
-        post(w, { ...start, media: { ...media, fps: 0, notes }, reasons: [{ code: 'incomplete', level: 'warn', message }] });
-        post(w, { type: 'end', sampled: false });
-      }, name, false, 0);
-      return;
-    }
-    const every = (rate && s.fps === 'auto' && reader?.everyFrame(1 / rate.fps)) || [];
-    const shots = every.length ? every : reader?.evenly(fps);
-    /** What to say about frames that were or may have been missed. Known only after the last seek. */
-    const missedFrames = (): string | null => {
-      const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
-      if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
-      if (rate && missed) {
-        const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
-        return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
-      }
-      // Without the browser's word for every frame, go by the frame rate.
-      if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
-      const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
-      if (!rate || !Number.isFinite(rate.maxFps)) return `The video's frame rate could not be read from the file, ${how}; a video with more frames a second can hide flashing between the samples. ${cli}`;
-      return `The video has ${ownRateText(rate)} ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
-    };
     const reasons: Reason[] = [];
     if (isCut) reasons.push({ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` });
     if (!lengthKnown) {
@@ -346,9 +310,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     const canvas = new OffscreenCanvas(fw, fh);
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-    const notes = [
-      `Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`,
-    ];
+    const notes: string[] = [];
     if (rate?.transfer === 'smpte2084' || rate?.transfer === 'arib-std-b67') {
       const plain = rate.transfer === 'smpte2084' ? 'PQ' : 'HLG';
       notes.push(`HDR source (${plain}, ${rate.transfer}); this browser decoded the frames to sRGB. Flashes in brighter HDR light were not checked with the ITU-R BT.1702 rule. Screen the file with the command line for that check.`);
@@ -359,6 +321,52 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     runJob(signal, async (w) => {
       try {
+        if (rate?.samples && frames && !isCut && lengthKnown) {
+          const own = [`Decoded by this browser with WebCodecs at each frame's own time (frame rate ${rate.fps.toFixed(3)} fps).`, ...notes];
+          const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, {
+            ...start, media: { ...media, notes: own }, reasons,
+          }, signal, MAX_SECONDS).catch(() => false);
+          if (signal.aborted) return;
+          if (ok) {
+            post(w, { type: 'end', endTime: total, sampled: false });
+            return;
+          }
+        }
+        // A fresh start replaces both analyzers, all stills and all counts from a failed decode.
+        let reader = frames
+          ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
+              await seekTo(t);
+              const frame = shownFrame(v);
+              frame?.close();
+              return frame && frame.timestamp / 1e6;
+            })
+          : null;
+        if (!(await reader?.begin(initialTime))) reader = null;
+        const lateStart = reader?.lateStart ?? null;
+        if (lateStart !== null) {
+          const s3 = (t: number) => +t.toFixed(3);
+          const message = `No frame starts before ${s3(total)} s in this browser. The first frame starts at ${s3(lateStart)} s. ${cli}`;
+          post(w, { ...start, media: { ...media, fps: 0, notes }, reasons: [{ code: 'incomplete', level: 'warn', message }] });
+          post(w, { type: 'end', sampled: false });
+          return;
+        }
+        const every = (rate && s.fps === 'auto' && reader?.everyFrame(1 / rate.fps)) || [];
+        const shots = every.length ? every : reader?.evenly(fps);
+        /** What to say about frames that were or may have been missed. Known only after the last seek. */
+        const missedFrames = (): string | null => {
+          const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
+          if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
+          if (rate && missed) {
+            const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
+            return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
+          }
+          // Without the browser's word for every frame, go by the frame rate.
+          if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
+          const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
+          if (!rate || !Number.isFinite(rate.maxFps)) return `The video's frame rate could not be read from the file, ${how}; a video with more frames a second can hide flashing between the samples. ${cli}`;
+          return `The video has ${ownRateText(rate)} ${every.length ? how : `but was sampled at ${fpsText} fps`}, so flashing between the samples can be missed. ${cli}`;
+        };
+        notes.unshift(`Decoded by this browser${every.length ? ', seeking to each frame at its own time' : ` and sampled at ${fpsText} fps by seeking, aiming at the middle of each frame`}${rate ? ` (frame rate ${rate.fps.toFixed(3)} fps, read from the ${rate.container === 'mp4' ? 'MP4' : 'WebM'} file)` : ''}.`);
         post(w, { ...start, media: { ...media, notes }, reasons });
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
