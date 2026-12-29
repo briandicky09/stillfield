@@ -45,11 +45,13 @@ runs:
           if command -v apt-get >/dev/null; then
             apt='apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20'
             get="$apt update -qq && $apt install -y -qq ffmpeg"
-            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && grep -rqs /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d; then
-              # GitHub's x64 machines use a list of servers, the nearest one first. When that one hangs, leave it out.
+            # GitHub's machines mostly use a list of servers, the nearest one first. When that one hangs, leave it out.
+            list=/etc/apt/apt-mirrors.txt
+            if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && grep -qs 'priority:1$' "$list" &&
+              apt-get indextargets --format '$(REPO_URI)' | grep -F "$list" >/dev/null; then
               sudo timeout -k 5 240 sh -c "$get" || {
                 echo "ffmpeg could not be installed from the first server. Trying another one."
-                sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt
+                sudo sed -i '/priority:1$/d' "$list"
                 sudo timeout -k 5 600 sh -c "dpkg --configure -a && $get"
               }
             else
