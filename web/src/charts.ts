@@ -5,7 +5,7 @@ let W = 1000;
 
 /** Charts are drawn at the width they are shown at, so text keeps its size on every screen. */
 export function setChartWidth(w: number): void {
-  W = Math.max(280, Math.round(w));
+  W = Math.max(180, Math.round(w));
 }
 
 interface Frame {
