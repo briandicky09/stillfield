@@ -480,6 +480,72 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   }
 }
 
+function runGifWorker(
+  signal: AbortSignal,
+  gif: ReturnType<typeof decodeGif>,
+  seq: ReturnType<typeof loopGifFrames>,
+  display: { width: number; height: number },
+  total: number,
+  fps: number,
+  areaRule: string,
+  name: string,
+  notes: string[],
+  reasons: Reason[],
+  onProgress: (frac: number, detail: string) => void,
+): Promise<Result | null> {
+  return new Promise((resolve, reject) => {
+    const w = newWorker();
+    const t0 = performance.now();
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      w.terminate();
+      if (worker === w) worker = null;
+    };
+    const onAbort = () => {
+      cleanup();
+      resolve(null);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    w.onmessage = (e: MessageEvent<FromWorker>) => {
+      if (signal.aborted) return;
+      const m = e.data;
+      if (m.type === 'progress') {
+        const secs = ((performance.now() - t0) / 1000).toFixed(1);
+        onProgress(total ? m.t / total : 0, `${fmt(m.t)} of ${fmt(total)} screened, ${m.frames} frames, ${secs} s`);
+      } else if (m.type === 'done') {
+        cleanup();
+        resolve({ before: m.before, after: m.after, stills: m.stills, snaps: m.snaps, name, synthetic: false });
+      } else if (m.type === 'error') {
+        cleanup();
+        reject(new Error(m.message));
+      }
+    };
+    w.onerror = (e) => {
+      if (signal.aborted) return;
+      cleanup();
+      reject(new Error(`The analysis stopped: ${e.message}`));
+    };
+    (async () => {
+      post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
+      for (let i = 0; i < seq.length; i++) {
+        if (signal.aborted) {
+          cleanup();
+          resolve(null);
+          return;
+        }
+        const copy = gif.frames[seq[i].frame].slice();
+        post(w, { type: 'frame', data: copy.buffer, t: seq[i].t }, [copy.buffer]);
+        if (i % 30 === 29) await new Promise((r) => setTimeout(r, 0));
+      }
+      post(w, { type: 'end', endTime: total });
+    })().catch((err) => {
+      if (signal.aborted) return;
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+  });
+}
+
 async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise<void> {
   const s = settings();
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -492,28 +558,80 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
   const display = displayFor(s.display, gif.width, gif.height, 'gif');
   const total = gif.delays.reduce((sum, delay) => sum + delay, 0) * (seq.length / gif.frames.length);
   const fps = seq.length / total;
-  const notes: string[] = [];
-  if (gif.loopCount !== null && gif.frames.length > 1) notes.push(`Screened while looping, ${total.toFixed(2)} s.`);
-  if (gif.delayClamped) notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
-  if (gif.transparent) notes.push('Transparent pixels were screened over white.');
+  const baseNotes: string[] = [];
+  if (gif.loopCount !== null && gif.frames.length > 1) baseNotes.push(`Screened while looping, ${total.toFixed(2)} s.`);
+  if (gif.delayClamped) baseNotes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them.');
   if (extraFilesNote) {
-    notes.push(extraFilesNote);
+    baseNotes.push(extraFilesNote);
     extraFilesNote = '';
   }
+  const whiteNotes = gif.transparent ? [...baseNotes, 'Transparent pixels were screened over white.'] : baseNotes;
   const reasons: Reason[] = gif.truncated
     ? [{ code: 'incomplete', level: 'warn', message: `The GIF does not end with its trailer, so it was probably cut short; ${gif.frames.length} frames were read and later frames may be missing.` }]
     : [];
   if (gif.damagedFrames) reasons.push({ code: 'incomplete', level: 'warn', message: damagedGifMessage(gif) });
-  runJob(signal, async (w) => {
-    post(w, { type: 'start', width: gif.width, height: gif.height, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'gif', width: gif.width, height: gif.height, notes }, sampled: false, reasons });
-    for (let i = 0; i < seq.length; i++) {
-      if (signal.aborted) return;
-      const copy = gif.frames[seq[i].frame].slice();
-      post(w, { type: 'frame', data: copy.buffer, t: seq[i].t }, [copy.buffer]);
-      if (i % 30 === 29) await new Promise((r) => setTimeout(r, 0));
+  busy(name, 0, 'Starting');
+  try {
+    const white = await runGifWorker(
+      signal,
+      gif,
+      seq,
+      display,
+      total,
+      fps,
+      s.area,
+      name,
+      whiteNotes,
+      reasons,
+      (frac, detail) => busy(name, gif.transparent ? frac * 0.5 : frac, detail),
+    );
+    if (!white || signal.aborted) return;
+    if (gif.transparent && white.before.wcag231 === 'pass') {
+      busy(name, 0.5, 'Checking over a dark background');
+      const darkGif = decodeGif(bytes, { background: [0, 0, 0] });
+      const darkSeq = loopGifFrames(darkGif);
+      if (darkGif.frames.length > 1) darkSeq.pop();
+      const darkTotal = darkGif.delays.reduce((sum, delay) => sum + delay, 0) * (darkSeq.length / darkGif.frames.length);
+      const darkFps = darkSeq.length / darkTotal;
+      const darkNotes = [...baseNotes, 'Transparent pixels were screened over #000000.'];
+      const dark = await runGifWorker(
+        signal,
+        darkGif,
+        darkSeq,
+        display,
+        darkTotal,
+        darkFps,
+        s.area,
+        name,
+        darkNotes,
+        reasons,
+        (frac, detail) => busy(name, 0.5 + frac * 0.5, `${detail} (dark background)`),
+      );
+      if (!dark || signal.aborted) return;
+      if (dark.before.wcag231 === 'fail') {
+        const index = dark.before.reasons.findIndex((x) => x.level === 'fail');
+        const failReason = dark.before.reasons[index];
+        dark.before.reasons.splice(index + 1, 0, {
+          code: 'flash-on-dark-background',
+          level: 'fail',
+          message: 'This transparent GIF passes over white but fails over a dark background (#000000).',
+          ...(failReason && {
+            start: failReason.start,
+            end: failReason.end,
+            peakFlashesPerSecond: failReason.peakFlashesPerSecond,
+            peakArea: failReason.peakArea,
+          }),
+        });
+        current = dark;
+        render(current);
+        return;
+      }
     }
-    post(w, { type: 'end', endTime: total });
-  }, name, false, total);
+    current = white;
+    render(current);
+  } catch (err) {
+    if (!signal.aborted) fail(err instanceof Error ? err.message : String(err));
+  }
 }
 
 async function screenBlob(blob: Blob, name: string, signal: AbortSignal): Promise<void> {

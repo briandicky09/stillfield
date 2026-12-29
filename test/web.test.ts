@@ -8,6 +8,7 @@ import type { Page } from 'playwright-core';
 import { OUT, writeClip } from './helpers.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
+import omggif from 'omggif';
 
 test('the Before and After canvases have an accessible name', async () => {
   const html = await readFile(join(root, 'index.html'), 'utf8');
@@ -389,4 +390,41 @@ test('dropping several files says only the first was screened, naming it', async
   const mediaLine = (await page.textContent('#media-line')) ?? '';
   assert.match(mediaLine, /Only the first of 2 dropped files was opened: first\.gif/);
   await page.close();
+});
+
+test('a transparent GIF that flashes only on a dark background fails in the page without mentioning --background', async () => {
+  const makeTransparentGif = (flashing: boolean): Uint8Array => {
+    const buf = new Uint8Array(1 << 20);
+    const g = new omggif.GifWriter(buf as unknown as number[], 64, 64, { loop: 0 });
+    const palette = [0x000000, 0xffffff, 0xff0000, 0x808080];
+    const px = new Array(64 * 64);
+    for (let i = 0; i < (flashing ? 8 : 4); i++) {
+      // Flashing: alternates solid white (1) with transparent (1, rendered as white over white and #000000 over dark).
+      // Non-flashing sticker: stays solid grey (3) with a tiny transparent corner that never flashes.
+      if (flashing) {
+        const isTransparent = i % 2 === 1;
+        px.fill(1);
+        g.addFrame(0, 0, 64, 64, px, { palette, delay: 12, disposal: 2, transparent: isTransparent ? 1 : undefined });
+      } else {
+        px.fill(3);
+        px[0] = 0;
+        g.addFrame(0, 0, 64, 64, px, { palette, delay: 20, disposal: 2, transparent: 0 });
+      }
+    }
+    return buf.slice(0, g.end());
+  };
+
+  const darkFailFile = join(OUT, 'web-transparent-dark-fail.gif');
+  await writeFile(darkFailFile, makeTransparentGif(true));
+  const failRes = await dropFile(darkFailFile);
+  assert.deepEqual(failRes.errors, []);
+  assert.equal(failRes.verdict, 'Fail', failRes.reasons);
+  assert.match(failRes.reasons, /dark background \(#000000\)/i);
+  assert.doesNotMatch(failRes.reasons, /--background/);
+
+  const stickerFile = join(OUT, 'web-transparent-sticker-pass.gif');
+  await writeFile(stickerFile, makeTransparentGif(false));
+  const passRes = await dropFile(stickerFile);
+  assert.deepEqual(passRes.errors, []);
+  assert.equal(passRes.verdict, 'Pass', passRes.reasons);
 });
