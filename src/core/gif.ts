@@ -88,10 +88,18 @@ export class GifDecoder {
     this.background = opts.background ?? [255, 255, 255];
     const clamp = opts.clampDelays ?? true;
     this.blocks = readBlocks(bytes);
+    if (!this.blocks.trailer && this.blocks.completeEnd === 0) {
+      throw new Error('the GIF is cut short in its header or colour table');
+    }
     // omggif throws on plain text blocks. Browsers do not show them, so they are cut out first.
-    this.data = withoutRanges(bytes, this.blocks.plainText);
+    const wholeBlocks = bytes.subarray(0, this.blocks.completeEnd);
+    const withoutText = withoutRanges(wholeBlocks, this.blocks.plainText);
+    this.data = this.blocks.trailer ? withoutText : withTrailer(withoutText);
     this.reader = new omggif.GifReader(this.data as unknown as ConstructorParameters<typeof omggif.GifReader>[0]);
     const n = this.reader.numFrames();
+    if (n === 0) {
+      throw new Error(this.blocks.trailer ? 'the GIF has no image frames' : 'the GIF is cut short before its first complete image');
+    }
     this.frameCount = n;
     // Browsers make the picture as large as its first frame needs, whatever size the file states.
     const first = n > 0 ? this.reader.frameInfo(0) : { x: 0, y: 0, width: 0, height: 0 };
@@ -464,6 +472,8 @@ interface GifBlocks {
   control: boolean[];
   /** Start and end (exclusive) of every plain text block. */
   plainText: [number, number][];
+  /** End of the last whole block that the bytes hold. */
+  completeEnd: number;
 }
 
 /** A copy of the bytes without the given ranges, which are in order and do not overlap. */
@@ -481,52 +491,78 @@ function withoutRanges(b: Uint8Array, ranges: [number, number][]): Uint8Array {
   return out.subarray(0, to + b.length - from);
 }
 
+function withTrailer(b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(b.length + 1);
+  out.set(b);
+  out[b.length] = 0x3b;
+  return out;
+}
+
 /** Walks the GIF block structure (header, colour tables, extensions, images). */
 function readBlocks(b: Uint8Array): GifBlocks {
-  const out: GifBlocks = { trailer: false, loopCount: null, control: [], plainText: [] };
+  const out: GifBlocks = { trailer: false, loopCount: null, control: [], plainText: [], completeEnd: 0 };
   let control = false;
   if (b.length < 13) return out;
   let p = 13;
-  if (b[10] & 0x80) p += 3 * (1 << ((b[10] & 0x07) + 1));
-  const subBlocks = (each?: (start: number, length: number) => void): boolean => {
-    while (p < b.length) {
-      const n = b[p++];
-      if (n === 0) return true;
-      each?.(p, n);
-      p += n;
+  if (b[10] & 0x80) {
+    const tableBytes = 3 * (1 << ((b[10] & 0x07) + 1));
+    if (p + tableBytes > b.length) return out;
+    p += tableBytes;
+  }
+  out.completeEnd = p;
+  const subBlocks = (at: number, each?: (start: number, length: number) => void): [number, boolean] => {
+    let q = at;
+    while (q < b.length) {
+      const n = b[q++];
+      if (n === 0) return [q, true];
+      if (q + n > b.length) return [q, false];
+      each?.(q, n);
+      q += n;
     }
-    return false;
+    return [q, false];
   };
   while (p < b.length) {
+    const start = p;
     const id = b[p++];
     if (id === 0x3b) {
       out.trailer = true;
+      out.completeEnd = p;
       return out;
     }
     if (id === 0x21) {
-      const start = p - 1;
+      if (p >= b.length) return out;
       const label = b[p++];
-      if (label === 0xf9) control = true;
       // Browsers read the loop count from both names, in any sub-block whose id is 1 (2 is a buffer size).
       let loops = false;
-      const closed = subBlocks((at, n) => {
+      const [end, closed] = subBlocks(p, (at, n) => {
         if (label === 0xff && n === 11) loops = /^(NETSCAPE2|ANIMEXTS1)\.0$/.test(String.fromCharCode(...b.subarray(at, at + n)));
         else if (loops && n >= 3 && (b[at] & 7) === 1) out.loopCount = b[at + 1] | (b[at + 2] << 8);
       });
+      if (!closed) return out;
+      p = end;
+      if (label === 0xf9) control = true;
       if (label === 0x01) {
         // By the standard, a control block in front of it belongs to the text. Browsers use it for the next image.
-        out.plainText.push([start, Math.min(p, b.length)]);
+        out.plainText.push([start, end]);
       }
-      if (!closed) return out;
+      out.completeEnd = p;
     } else if (id === 0x2c) {
-      out.control.push(control);
-      control = false;
       if (p + 9 > b.length) return out;
       const flags = b[p + 8];
-      p += 9;
-      if (flags & 0x80) p += 3 * (1 << ((flags & 0x07) + 1));
-      p++; // LZW minimum code size
-      if (!subBlocks()) return out;
+      let q = p + 9;
+      if (flags & 0x80) {
+        const tableBytes = 3 * (1 << ((flags & 0x07) + 1));
+        if (q + tableBytes > b.length) return out;
+        q += tableBytes;
+      }
+      if (q >= b.length) return out;
+      q++; // LZW minimum code size
+      const [end, closed] = subBlocks(q);
+      if (!closed) return out;
+      p = end;
+      out.control.push(control);
+      control = false;
+      out.completeEnd = p;
     } else {
       return out;
     }
