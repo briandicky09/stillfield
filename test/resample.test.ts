@@ -134,3 +134,50 @@ test('a changed black floor applies to a repeated red', () => {
   a.push(data);
   assert.equal(a.cellCounts().red[0], 1);
 });
+
+/** Patches that blink at their own rate, with pauses, so rows rest, wake up and lose old transitions. */
+function pictures(width: number, height: number, channels: 3 | 4): { data: Uint8Array; t: number }[] {
+  const out: { data: Uint8Array; t: number }[] = [];
+  let seed = 7;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const patches = Array.from({ length: 6 }, (_, k) => ({ x: random(width), y: random(height), w: 20 + random(width), h: 1 + random(height), every: 2 + k, red: k % 2 === 1, from: random(60) }));
+  // Two that are large enough to count: white at 5 flashes a second, and red at 3.75.
+  Object.assign(patches[0], { x: 0, y: 0, w: width, h: Math.floor(height * 0.45), every: 3, from: 70 });
+  Object.assign(patches[1], { x: 0, y: Math.floor(height * 0.5), w: width, h: height, every: 4, from: 80 });
+  let data = new Uint8Array(width * height * channels).fill(40);
+  for (let n = 0, t = 0; n < 130; n++, t += n % 40 === 0 ? 0.7 : 1 / 30) {
+    data = data.slice();
+    for (const p of patches) {
+      if (n % p.every || (n > p.from && n < p.from + 45)) continue;
+      const on = (n / p.every) % 2 === 0;
+      for (let y = p.y; y < Math.min(height, p.y + p.h); y++) for (let x = p.x; x < Math.min(width, p.x + p.w); x++) {
+        const at = (y * width + x) * channels;
+        data[at] = on ? 255 : 0;
+        data[at + 1] = data[at + 2] = on && !p.red ? 255 : 0;
+        if (channels === 4) data[at + 3] = 255;
+      }
+    }
+    out.push({ data, t });
+  }
+  return out;
+}
+
+test('rows that rest are skipped without changing any number', () => {
+  for (const [width, height, channels, displayWidth, displayHeight] of [
+    [320, 240, 3, 320, 240], [321, 241, 4, 321, 241], [200, 150, 4, 1024, 768], [333, 200, 3, 640, 384],
+  ] as const) {
+    const options = { width, height, format: channels === 4 ? 'rgba' as const : 'rgb' as const, displayWidth, displayHeight, sampled: false };
+    const quick = new FlashAnalyzer(options);
+    const whole = new FlashAnalyzer(options);
+    let n = 0;
+    for (const { data, t } of pictures(width, height, channels)) {
+      quick.push(data, t);
+      whole.push(Array.from(data), t); // rows of a plain array are not compared, so none is skipped
+      assert.deepEqual(quick.last, whole.last);
+      if (++n % 7 === 0) assert.deepEqual(quick.cellCounts(), whole.cellCounts());
+    }
+    const report = quick.finish();
+    assert.equal(JSON.stringify(report), JSON.stringify(whole.finish()));
+    assert.ok(report.general.maxFlashesPerSecond > 3 && report.red.maxFlashesPerSecond > 0, 'the pictures flash');
+  }
+});

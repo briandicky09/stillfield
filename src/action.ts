@@ -6,6 +6,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { sameFile, screen, toSarif } from './node/screen.ts';
+import { screenMany } from './node/screen-many.ts';
 import { parseDisplay, pngFiles } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
@@ -191,10 +192,11 @@ async function main(): Promise<number> {
   const reports: Report[] = [];
   const rows: string[] = [];
   let errors = 0;
-  for (const f of files) {
+  const options = { areaRule: area, display, timeline: false };
+  const screened = materializeHead ? null : screenMany(files, options);
+  for (const [index, f] of files.entries()) {
     try {
-      const options = { areaRule: area, display, timeline: false };
-      const r = materializeHead ? await screenFromCommit(f, materializeHead, options) : await screen(f, options);
+      const r = screened ? await screened(index) : await screenFromCommit(f, materializeHead!, options);
       reports.push(r);
       const w = r.worstWindows[0];
       // a file that could not be read in full, with no failure in the part read, counts as an error, not a pass

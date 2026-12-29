@@ -26,6 +26,8 @@ export interface OpenOptions {
   maxSeconds?: number;
   /** Reuse one GIF frame buffer while screening. Leave false when frames are kept or processed later. */
   reuseGifFrames?: boolean;
+  /** The same for the frames of a video. */
+  reuseVideoFrames?: boolean;
 }
 
 export interface Source {
@@ -172,7 +174,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     reasons,
     hdr,
     frames: (async function* () {
-      yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background });
+      yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames });
       if (status.transparent) notes.push(transparentNote('The video has', opts.background));
     })(),
   };
