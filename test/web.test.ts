@@ -369,6 +369,6 @@ test('dropping several files says only the first was screened, naming it', async
   }, { gifB64: gif, mp4B64: mp4 });
   await page.waitForSelector('#report:not([hidden])', { timeout: 60000 });
   const mediaLine = (await page.textContent('#media-line')) ?? '';
-  assert.match(mediaLine, /Only the first of 2 dropped files was screened: first\.gif/);
+  assert.match(mediaLine, /Only the first of 2 dropped files was opened: first\.gif/);
   await page.close();
 });

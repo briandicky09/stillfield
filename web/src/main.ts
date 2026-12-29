@@ -297,10 +297,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const lateStart = reader?.lateStart ?? null;
     if (lateStart !== null) {
       release();
+      const notes = extraFilesNote ? [extraFilesNote] : [];
       extraFilesNote = '';
-      const message = `No frame starts before ${total} s in this browser. The first frame starts at ${lateStart} s. ${cli}`;
+      const s3 = (t: number) => +t.toFixed(3);
+      const message = `No frame starts before ${s3(total)} s in this browser. The first frame starts at ${s3(lateStart)} s. ${cli}`;
       runJob(signal, async (w) => {
-        post(w, { ...start, media: { ...media, fps: 0 }, reasons: [{ code: 'incomplete', level: 'warn', message }] });
+        post(w, { ...start, media: { ...media, fps: 0, notes }, reasons: [{ code: 'incomplete', level: 'warn', message }] });
         post(w, { type: 'end', sampled: false });
       }, name, false, 0);
       return;
@@ -761,7 +763,7 @@ function setup(): void {
     const files = e.dataTransfer?.files;
     const f = files?.[0];
     extraFilesNote = files && files.length > 1 && f
-      ? `Only the first of ${files.length} dropped files was screened: ${f.name}.`
+      ? `Only the first of ${files.length} dropped files was opened: ${f.name}.`
       : '';
     if (f) start(f, f.name);
   });

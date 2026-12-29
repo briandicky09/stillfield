@@ -114,6 +114,12 @@ test('a late start needs agreement from the browser at both ends of the window',
     assert.equal(await mixed.begin(301), false);
     assert.equal(mixed.lateStart, null);
   }
+  // With one picture, or a first one that stays longer than the window, both ends look the same on either clock.
+  for (const times of [[301], [301, 601]]) {
+    const held = new FrameReader({ at: Float64Array.from(times), from: 0, to: times.length }, 300, false, async () => 301);
+    await held.begin(301);
+    assert.equal(held.lateStart, null);
+  }
   // At the end of a whole file, everyFrame still includes the last picture.
   const one = new FrameReader({ at: Float64Array.of(301), from: 0, to: 1 }, 301, true, async () => 301);
   assert.equal(await one.begin(301), true);
