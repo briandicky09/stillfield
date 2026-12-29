@@ -23,7 +23,8 @@ export interface FixOptions {
   fps?: number;
 }
 
-export class ReducedFlashFilter {
+/** The worker also needs a report on the input. Feed its analyzer here, once per picture. */
+export class FilterWithAnalyzer {
   private readonly w: number;
   private readonly h: number;
   private readonly stride: number;
@@ -44,7 +45,7 @@ export class ReducedFlashFilter {
   lastCoverage = 0;
   framesTouched = 0;
 
-  constructor(o: FixOptions) {
+  constructor(o: FixOptions, analyzer: FlashAnalyzer) {
     this.w = o.width;
     this.h = o.height;
     this.stride = o.format === 'rgba' ? 4 : 3;
@@ -53,16 +54,7 @@ export class ReducedFlashFilter {
     this.release = o.release ?? 1;
     this.spread = o.spread ?? 4;
     this.fps = o.fps ?? 30;
-    this.analyzer = new FlashAnalyzer({
-      width: o.width,
-      height: o.height,
-      format: o.format ?? 'rgb',
-      displayWidth: o.displayWidth ?? o.width,
-      displayHeight: o.displayHeight ?? o.height,
-      fps: this.fps,
-      redBlackFloor: o.redBlackFloor,
-      timeline: false,
-    });
+    this.analyzer = analyzer;
     const { gridW, gridH } = this.analyzer;
     this.ema = new Float32Array(o.width * o.height * 3);
     this.weight = new Float32Array(gridW * gridH);
@@ -140,5 +132,20 @@ export class ReducedFlashFilter {
       }
     }
     return out;
+  }
+}
+
+export class ReducedFlashFilter extends FilterWithAnalyzer {
+  constructor(o: FixOptions) {
+    super(o, new FlashAnalyzer({
+      width: o.width,
+      height: o.height,
+      format: o.format ?? 'rgb',
+      displayWidth: o.displayWidth ?? o.width,
+      displayHeight: o.displayHeight ?? o.height,
+      fps: o.fps ?? 30,
+      redBlackFloor: o.redBlackFloor,
+      timeline: false,
+    }));
   }
 }
