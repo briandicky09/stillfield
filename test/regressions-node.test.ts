@@ -1,11 +1,14 @@
 // Regressions: Node side fixes, through the CLI on real files.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, linkSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
+import { screenMany } from '../src/node/screen-many.ts';
+import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming } from '../src/node/mp4-timing.ts';
@@ -406,4 +409,83 @@ test('an MP4 fragment that claims four billion samples without a size for each i
   const start = performance.now();
   assert.deepEqual(mp4LastSampleTiming(file, 1), { samples: count, lastDuration: 0.1 });
   assert.ok(performance.now() - start < 1000);
+});
+
+test('GIFs on several threads give the reports of one after the other, in order', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-many-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const blink = (file: string, size: string, frames: number, rate = 20) =>
+    ff('-f', 'lavfi', '-i', `color=black:s=${size}:r=${rate}:d=1,drawbox=color=white:t=fill:enable=lt(mod(n\\,${frames})\\,${frames / 2})`, file);
+  // More files than threads, one too large to share the memory, one missing and one that is no GIF.
+  const files = Array.from({ length: 9 }, (_, i) => join(root, `${i}.gif`));
+  files.forEach((file, i) => (i === 1 ? blink(file, '2200x2000', 2, 2) : blink(file, `${200 + 11 * i}x200`, i % 2 ? 4 : 20)));
+  files.splice(3, 0, join(root, 'missing.gif'));
+  files.splice(6, 0, join(root, 'text.gif'));
+  writeFileSync(files[6], 'not a picture');
+  const answer = (promise: Promise<unknown>) => promise.then((r) => JSON.stringify(r), (e: Error) => `error: ${e.message}`);
+  const many = screenMany(files, {}, 3);
+  const verdicts = new Set<string>();
+  for (const [i, file] of files.entries()) {
+    const got = await answer(many(i));
+    assert.equal(got, await answer(screen(file)), file);
+    verdicts.add(/"verdict":"(\w+)"/.exec(got)?.[1] ?? 'error');
+  }
+  assert.deepEqual([...verdicts].sort(), ['error', 'fail', 'pass']);
+});
+
+test('an error that ffmpeg prints into the line of a frame is not lost', { skip: noShell }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-joined-'));
+  const before = process.env.FFMPEG_PATH;
+  t.after(() => {
+    if (before === undefined) delete process.env.FFMPEG_PATH;
+    else process.env.FFMPEG_PATH = before;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const file = join(root, 'cut.mkv');
+  // The title must not count as an error, wherever it is printed.
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-metadata', 'title=corrupt', '-c:v', 'mpeg4', '-q:v', '3', file);
+  const whole = await screen(file);
+  assert.equal(whole.complete, true, JSON.stringify(whole.reasons));
+  truncateSync(file, Math.floor(statSync(file).size * 0.6));
+  const expected = await screen(file);
+  assert.match(JSON.stringify(expected.reasons), /ffmpeg reported damaged or missing data/);
+  // The real messages of ffmpeg. Each error moves to the end of a frame's line and loses its tag, as in av_log of
+  // ffmpeg when another thread logs between the two calls of showinfo.
+  writeFileSync(join(root, 'join.mjs'), `import { createInterface } from 'node:readline';
+    let frame = null, moved = 0; const errors = [];
+    const flush = () => { if (frame !== null) { const e = errors.shift(); if (e) moved++; console.error(frame + (e ?? '')); if (e) console.error('[Parsed_showinfo_1 @ 0x1] '); } frame = null; };
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      if (/Parsed_showinfo.* pts:/.test(line)) { flush(); frame = line; }
+      else if (/^\\[.*(corrupt|Invalid|prematurely|rror)/.test(line)) errors.push(line.replace(/^(\\[[^\\]]*\\] ?)+/, ''));
+      else { flush(); console.error(line); }
+    }).on('close', () => { flush(); if (errors.length || !moved) console.error('[test] Invalid data found: not every message could be joined'); });`);
+  const joined = join(root, 'ffmpeg');
+  writeFileSync(joined, `#!/bin/sh\nif [ "$2" != -nostdin ]; then exec ${before ?? 'ffmpeg'} "$@"; fi\n{ ${before ?? 'ffmpeg'} "$@" 2>&1 >&3 3>&- | '${process.execPath}' '${root}/join.mjs' 3>&-; } 3>&1\n`);
+  chmodSync(joined, 0o755);
+  process.env.FFMPEG_PATH = joined;
+  const report = await screen(file);
+  const strip = (reasons: unknown) => JSON.stringify(reasons).replace(/\[[^\]"]* @ 0x[0-9a-f]+\] /g, '');
+  assert.equal(strip(report.reasons), strip(expected.reasons));
+});
+
+test('an error that ffmpeg prints right after its progress line is not lost', { skip: noShell }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-progress-'));
+  const before = process.env.FFMPEG_PATH;
+  t.after(() => {
+    if (before === undefined) delete process.env.FFMPEG_PATH;
+    else process.env.FFMPEG_PATH = before;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const file = join(root, 'cut.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-c:v', 'mpeg4', '-q:v', '3', file);
+  truncateSync(file, Math.floor(statSync(file).size * 0.6));
+  // ffmpeg itself, only with progress lines all the time instead of twice a second.
+  const busy = join(root, 'ffmpeg');
+  writeFileSync(busy, `#!/bin/sh\nexec ${before ?? 'ffmpeg'} -stats_period 0.000001 "$@"\n`);
+  chmodSync(busy, 0o755);
+  const expected = await screen(file);
+  assert.match(JSON.stringify(expected.reasons), /ffmpeg reported damaged or missing data/);
+  process.env.FFMPEG_PATH = busy;
+  const strip = (reasons: unknown) => JSON.stringify(reasons).replace(/0x[0-9a-f]+/g, '');
+  for (let i = 0; i < 5; i++) assert.equal(strip((await screen(file)).reasons), strip(expected.reasons));
 });

@@ -101,6 +101,8 @@ jobs:
         with: { fail-on: fail }
 ```
 
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers, and the job says so.
+
 Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with
 simulated `GITHUB_*` variables (`test/action.test.ts`); the repository CI does not run the composite action on hosted runners.
@@ -134,6 +136,9 @@ Add it to a project from GitHub. This builds it as well, so it takes a minute or
 npm install github:draarivpatel-ui/stillfield
 ```
 
+npm 12 refuses packages from git (`EALLOWGIT`) until you allow them. Put the line `allow-git=root` into the `.npmrc` of
+your project first. It allows the git packages that your own `package.json` names, also for `npm ci`.
+
 ```ts
 import { FlashAnalyzer } from 'stillfield/core'; // no Node APIs: works in browsers and workers
 const a = new FlashAnalyzer({ width, height, format: 'rgba', displayWidth: 1024, displayHeight: 768 });
@@ -164,7 +169,8 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
    follows a slow moving average of the input. The written file is decoded and screened again; the filter strengthens
    up to three times if it still fails.
 6. GIFs whose decoded pictures fit in 256 MiB are kept in memory. Larger GIFs are decoded picture by picture and the
-   compressed input is decoded again for each loop, so they usually need less memory but can take longer.
+   compressed input is decoded again for each loop, so they usually need less memory but can take longer. Up to four GIFs of one command are screened at the
+   same time and share that memory.
 
 ### Proof
 

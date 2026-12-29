@@ -6,7 +6,8 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import type { AreaRule, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
 import { sameFile, screen, toSarif } from './node/screen.ts';
-import { parseDisplay, pngFiles } from './node/sources.ts';
+import { screenMany } from './node/screen-many.ts';
+import { isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
 
 const env = (k: string, d = '') => (process.env[k] ?? d).trim();
@@ -127,6 +128,12 @@ function checkoutHasCommit(sha: string): boolean {
 async function screenFromCommit(file: string, sha: string, options: Parameters<typeof screen>[1]): Promise<Report> {
   const r = spawnSync('git', ['show', `${sha}:${file}`], { maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`could not read ${file} from ${sha}: ${r.stderr.toString().trim()}`);
+  if (isLfsPointer(r.stdout)) {
+    throw new Error(
+      'this file is in Git LFS, and the checkout does not have the commit of the pull request. ' +
+      'With the pull_request event, give actions/checkout "fetch-depth: 2" and "lfs: true". With pull_request_target, files in Git LFS cannot be screened',
+    );
+  }
   const root = mkdtempSync(join(tmpdir(), 'stillfield-action-'));
   try {
     const destination = resolve(root, file);
@@ -191,10 +198,11 @@ async function main(): Promise<number> {
   const reports: Report[] = [];
   const rows: string[] = [];
   let errors = 0;
-  for (const f of files) {
+  const options = { areaRule: area, display, timeline: false };
+  const screened = materializeHead ? null : screenMany(files, options);
+  for (const [index, f] of files.entries()) {
     try {
-      const options = { areaRule: area, display, timeline: false };
-      const r = materializeHead ? await screenFromCommit(f, materializeHead, options) : await screen(f, options);
+      const r = screened ? await screened(index) : await screenFromCommit(f, materializeHead!, options);
       reports.push(r);
       const w = r.worstWindows[0];
       // a file that could not be read in full, with no failure in the part read, counts as an error, not a pass
@@ -238,7 +246,10 @@ async function main(): Promise<number> {
       return false;
     }
   }
-  const sarifWritten = publish(() => writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2)));
+  const sarifWritten = publish(() => {
+    mkdirSync(dirname(sarifPath), { recursive: true });
+    writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2));
+  });
   const stepSummary = env('GITHUB_STEP_SUMMARY');
   if (stepSummary) publish(() => appendFileSync(stepSummary, summary));
   else console.log(summary);
