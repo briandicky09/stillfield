@@ -118,6 +118,9 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   }
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
+  if (st.isFile() && st.size < 1024 && readFileSync(input, 'latin1').startsWith('version https://git-lfs.github.com/spec/')) {
+    throw new Error('this file is only a Git LFS pointer, the media itself was not downloaded. Run "git lfs pull", or give actions/checkout "lfs: true"');
+  }
   const ext = extname(input).toLowerCase();
   if (ext === '.gif') return openGif(input, display, opts);
   if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);

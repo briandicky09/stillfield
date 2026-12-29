@@ -621,3 +621,19 @@ test('the SARIF file can go into a folder that does not exist yet', async () => 
   assert.match(r.output, /sarif=reports\/flashing\/out\.sarif/);
   assert.equal(JSON.parse(readFileSync(join(dir, 'reports', 'flashing', 'out.sarif'), 'utf8')).version, '2.1.0');
 });
+
+test('media that Git LFS did not download is named as such and not screened', () => {
+  const dir = join(OUT, 'action-lfs');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const names = ['clip.mp4', 'a.gif', 'b.gif']; // two GIFs are screened in threads
+  for (const name of names) {
+    writeFileSync(join(dir, name), `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12345\n`);
+  }
+  const r = runAction(dir, { INPUT_PATHS: names.join('\n') });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  for (const name of names) {
+    assert.match(r.stdout, new RegExp(`::error file=${name.replace('.', '\\.')},[^\\n]*Git LFS pointer[^\\n]*lfs: true`));
+    assert.match(r.summary, new RegExp(`${name.replace('.', '\\.')}.*NOT SCREENED`));
+  }
+});
