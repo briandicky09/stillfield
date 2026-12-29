@@ -98,6 +98,45 @@ test('the first frame can start late, on the clock of the file or on one that st
   assert.equal(await mixed.begin(), false);
 });
 
+test('a late start needs agreement from the browser at both ends of the window', async () => {
+  const at = Float64Array.of(301, 301.1, 301.2);
+  const make = (seek: Seek) => new FrameReader({ at, from: 0, to: 3 }, 300, false, seek);
+  const file = make(async () => 301);
+  assert.equal(await file.begin(301), true);
+  assert.equal(file.lateStart, 301);
+  const own = make(async (t) => us(at[due(at, t + 301)] - 301));
+  assert.equal(await own.begin(0), true);
+  assert.equal(own.lateStart, null);
+  assert.deepEqual(own.everyFrame(0.1)?.map((s) => s.frame), [0, 1, 2]);
+  // A mixed clock, an unidentified picture or a browser that opened at zero must keep the fallback.
+  for (const last of [301.2, null]) {
+    const mixed = make(async (t) => t === 0 ? 301 : last);
+    assert.equal(await mixed.begin(301), false);
+    assert.equal(mixed.lateStart, null);
+  }
+  // It seeks from its first picture and names the times of the file, but the first seek or two still show the picture before.
+  for (const late of [1, 2]) {
+    let seeks = 0;
+    const slow = make(async (t) => t === 0 || ++seeks <= late ? 301 : 301.2);
+    assert.equal(await slow.begin(301), false);
+    assert.equal(slow.lateStart, null);
+  }
+  // With one picture, or a first one that stays longer than the window, both ends look the same on either clock.
+  for (const times of [[301], [301, 460], [301, 601]]) {
+    const held = new FrameReader({ at: Float64Array.from(times), from: 0, to: times.length }, 300, false, async () => 301);
+    await held.begin(301);
+    assert.equal(held.lateStart, null);
+  }
+  // At the end of a whole file, everyFrame still includes the last picture.
+  const one = new FrameReader({ at: Float64Array.of(301), from: 0, to: 1 }, 301, true, async () => 301);
+  assert.equal(await one.begin(301), true);
+  assert.equal(one.lateStart, null);
+  assert.equal(one.everyFrame(0.1)?.length, 1);
+  const stuck = make(async () => 301);
+  assert.equal(await stuck.begin(0), false);
+  assert.equal(stuck.lateStart, null);
+});
+
 test('an even rate also reads a last frame that is shorter than its samples', () => {
   const at = steady(24, 72);
   const reader = new FrameReader({ at, from: 0, to: 72 }, at[71] + 0.001, true, async () => null);

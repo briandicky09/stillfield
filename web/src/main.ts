@@ -240,6 +240,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       v.currentTime = t;
       return waitFor('seeked');
     };
+    const initialTime = v.currentTime;
     let duration = v.duration;
     if (!Number.isFinite(duration)) {
       try {
@@ -279,7 +280,27 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           return frame && frame.timestamp / 1e6;
         })
       : null;
-    if (!(await reader?.begin())) reader = null;
+    if (!(await reader?.begin(initialTime))) reader = null;
+    const display = displayFor(s.display, W, H, 'video');
+    // frames are drawn at the display size, capped at 1280 px wide (the analysis grid follows the display size)
+    const k = Math.min(1, 1280 / display.width);
+    const fw = Math.max(2, Math.round(display.width * k));
+    const fh = Math.max(2, Math.round(display.height * k));
+    const start = { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area } as const;
+    const media = { source: name, kind: 'video', width: W, height: H } as const;
+    const lateStart = reader?.lateStart ?? null;
+    if (lateStart !== null) {
+      release();
+      const notes = extraFilesNote ? [extraFilesNote] : [];
+      extraFilesNote = '';
+      const s3 = (t: number) => +t.toFixed(3);
+      const message = `No frame starts before ${s3(total)} s in this browser. The first frame starts at ${s3(lateStart)} s. ${cli}`;
+      runJob(signal, async (w) => {
+        post(w, { ...start, media: { ...media, fps: 0, notes }, reasons: [{ code: 'incomplete', level: 'warn', message }] });
+        post(w, { type: 'end', sampled: false });
+      }, name, false, 0);
+      return;
+    }
     const every = (rate && s.fps === 'auto' && reader?.everyFrame(1 / rate.fps)) || [];
     const shots = every.length ? every : reader?.evenly(fps);
     /** What to say about frames that were or may have been missed. Known only after the last seek. */
@@ -313,11 +334,6 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         message: `Only the first ${MAX_SECONDS} s of ${duration.toFixed(1)} s were screened in the browser; the rest was not. ${cli}`,
       });
     }
-    const display = displayFor(s.display, W, H, 'video');
-    // frames are drawn at the display size, capped at 1280 px wide (the analysis grid follows the display size)
-    const k = Math.min(1, 1280 / display.width);
-    const fw = Math.max(2, Math.round(display.width * k));
-    const fh = Math.max(2, Math.round(display.height * k));
     const canvas = new OffscreenCanvas(fw, fh);
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
     const notes = [
@@ -333,7 +349,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     runJob(signal, async (w) => {
       try {
-        post(w, { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area, media: { source: name, kind: 'video', width: W, height: H, notes }, reasons });
+        post(w, { ...start, media: { ...media, notes }, reasons });
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
         let sent = 0;
@@ -510,6 +526,12 @@ function render(r: Result): void {
     .join('');
   const m = rep.media;
   const s = rep.settings;
+  $('figures').hidden = !m.frames;
+  for (const panel of $('report').querySelectorAll<HTMLElement>('.panel')) panel.hidden = !m.frames;
+  if (!m.frames) {
+    $('media-line').textContent = [m.source, `${m.width} x ${m.height}`, ...m.notes].join('  ·  ');
+    return;
+  }
   $('media-line').textContent = [
     m.source,
     `${m.width} x ${m.height}`,
@@ -623,7 +645,7 @@ function nearestStill(stills: Still[], t: number, region: WorstWindow['region'] 
 }
 
 function select(i: number): void {
-  if (!current) return;
+  if (!current?.before.media.frames) return;
   const rep = current.before;
   selected = i;
   const w: WorstWindow | undefined = rep.worstWindows[i];
@@ -696,7 +718,7 @@ function setup(): void {
     const files = e.dataTransfer?.files;
     const f = files?.[0];
     extraFilesNote = files && files.length > 1 && f
-      ? `Only the first of ${files.length} dropped files was screened: ${f.name}.`
+      ? `Only the first of ${files.length} dropped files was opened: ${f.name}.`
       : '';
     if (f) start(f, f.name);
   });

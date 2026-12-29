@@ -26,6 +26,8 @@ export interface Shot {
 
 export class FrameReader {
   named = true;
+  /** First picture beyond the window, only when the browser and the file agree after begin(). */
+  lateStart: number | null = null;
   /** Frames not yet confirmed when a browser that had named frames stopped doing so, or 0. */
   unchecked = 0;
   private failed = 0;
@@ -93,13 +95,24 @@ export class FrameReader {
   /**
    * Finds out if the browser names its frames, and where its clock starts: at the start of the file, or at the first
    * frame shown. False when frames cannot be found by their times: the file starts late or is trimmed, and the browser
-   * does not say what it makes of that.
+   * does not say what it makes of that. `initialTime` is the browser position before any seeks.
    */
-  async begin(): Promise<boolean> {
+  async begin(initialTime = 0): Promise<boolean> {
     const { at, from, to } = this.frames;
     const time = await this.seek(0);
     if (time !== null && Math.abs(time - at[from]) > SLACK && Math.abs(time) <= SLACK) this.zero = -at[from];
-    this.name(time);
+    const first = this.name(time);
+    const start = this.start(0);
+    // A saved stream can start beyond the cap. The browser must have opened there too, and seeks far into the window
+    // must still show that first picture. A browser that seeks from its first picture shows a later one there, if one
+    // starts in the first half. A seek can be done before its picture is up, so one answer is not enough.
+    const pastEnd = this.whole ? start > this.end + SLACK : start >= this.end;
+    const telling = to > 1 && at[1] - at[0] < this.end / 2;
+    if (from === 0 && first === 0 && telling && pastEnd && initialTime >= this.end && Math.abs(initialTime - start) <= SLACK) {
+      for (const part of [1, 0.75, 1]) if (this.name(await this.seek(this.end * part)) !== first) return false;
+      this.lateStart = start;
+      return true;
+    }
     if (this.named && to - from > 1) {
       // WebKit names the first frame by the clock of the file, but seeks on one that starts with that frame.
       if (this.start(from) > SLACK && this.name(await this.seek(this.middle(from))) !== from) return false;
