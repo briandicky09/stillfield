@@ -5,7 +5,7 @@ import { fmtTime as fmt } from '../../src/core/format.ts';
 import type { FieldSnapshot, FromWorker, Still, ToWorker } from './protocol.ts';
 import { areaChart, fixChart, rateChart, setChartWidth } from './charts.ts';
 import { drawField, drawStill } from './field.ts';
-import { detectFrameRate, mp4CutShort, type CutShort } from './framerate.ts';
+import { cutShort, detectFrameRate, type CutShort } from './framerate.ts';
 import { ownRateText } from './messages.ts';
 import { FrameReader } from './seek.ts';
 import type { Reason } from '../../src/core/index.ts';
@@ -168,7 +168,7 @@ const cutMessage = (cut: CutShort) =>
 
 /** Refuses a file nothing could be decoded from, naming the cut short when the container proves it. */
 async function throwIfUnreadable(blob: Blob, err: unknown): Promise<never> {
-  const cut = await mp4CutShort(blob);
+  const cut = await cutShort(blob);
   if (cut === 'cut' || cut === 'maybe') {
     throw new Error(`${cutMessage(cut)} Screen it with the command line, which reports what part could be read.`);
   }
@@ -257,11 +257,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const rate = await detectFrameRate(blob);
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
-    const cut = await mp4CutShort(blob);
+    const cut = await cutShort(blob);
     signal.throwIfAborted();
     const isCut = cut === 'cut' || cut === 'maybe';
-    // The list of a file that is cut short names frames that are not there: sample what can be read.
-    const frames = isCut ? null : rate?.frames;
+    // The list of an MP4 that is cut short names frames that are not there: sample what can be read. In a WebM every
+    // frame stands beside its own time, so the list holds only what the file still has.
+    const frames = isCut && rate?.container !== 'webm' ? null : rate?.frames;
     if (frames && duration < MAX_SECONDS && frames.at[frames.to - 1] >= duration) {
       // The length in the header can be too short. Chromium finds that out when it reads the end.
       await seekTo(duration);

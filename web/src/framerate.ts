@@ -983,18 +983,35 @@ function sidxReach(b: Uint8Array, start: number, end: number): number | null {
 }
 
 /**
+ * A WebM or Matroska file holds everything in one Segment, whose size a finished file declares. When that is more than
+ * the file has, the end is missing. A recording that was never finished has no size there and proves nothing.
+ */
+async function segmentCutShort(blob: Blob): Promise<CutShort> {
+  const b = await bytes(blob, 0, 4096);
+  for (let p = 0; p < b.length;) {
+    const id = vint(b, p, true);
+    const size = id && vint(b, p + id.len, false);
+    if (!id || !size || size.unknown) return null;
+    const end = p + id.len + size.len + size.value;
+    if (id.value === SEGMENT) return end > blob.size ? 'cut' : null;
+    p = end;
+  }
+  return null;
+}
+
+/**
  * What an MP4 or MOV file proves about its own end, independent of the frame rate, so fragmented files and
  * files whose rate cannot be read are checked too. 'cut' when verified sample tables reference media bytes past
  * the end of the file, or a top level sidx box lists segments reaching past it; 'whole' when they show every
  * referenced byte inside it and no track was left unverified, so data a camera appended behind the video counts
  * for nothing whatever it looks like; 'maybe' when no sample table could be read but a top level box declares
- * bytes past the end; null when the file is not MP4 or MOV (WebM and Matroska are never walked) or nothing
- * declares missing bytes. A recording stopped at a clean box border is not provably cut and is never called it.
+ * bytes past the end; null when the file is not a video container or nothing declares missing bytes. A recording
+ * stopped at a clean box border is not provably cut and is never called it. WebM and Matroska: see segmentCutShort.
  */
-export async function mp4CutShort(blob: Blob): Promise<CutShort> {
+export async function cutShort(blob: Blob): Promise<CutShort> {
   try {
     const head = await bytes(blob, 0, 16);
-    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return null;
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return segmentCutShort(blob);
     if (fourcc(head, 4) !== 'ftyp' && fourcc(head, 4) !== 'moov' && fourcc(head, 4) !== 'wide' && fourcc(head, 4) !== 'mdat') return null;
     let p = 0;
     let overflow = false;
