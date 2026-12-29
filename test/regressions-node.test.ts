@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
+import { screenMany } from '../src/node/screen-many.ts';
 import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
@@ -408,6 +409,28 @@ test('an MP4 fragment that claims four billion samples without a size for each i
   const start = performance.now();
   assert.deepEqual(mp4LastSampleTiming(file, 1), { samples: count, lastDuration: 0.1 });
   assert.ok(performance.now() - start < 1000);
+});
+
+test('GIFs on several threads give the reports of one after the other, in order', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-many-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const blink = (file: string, size: string, frames: number, rate = 20) =>
+    ff('-f', 'lavfi', '-i', `color=black:s=${size}:r=${rate}:d=1,drawbox=color=white:t=fill:enable=lt(mod(n\\,${frames})\\,${frames / 2})`, file);
+  // More files than threads, one too large to share the memory, one missing and one that is no GIF.
+  const files = Array.from({ length: 9 }, (_, i) => join(root, `${i}.gif`));
+  files.forEach((file, i) => (i === 1 ? blink(file, '2200x2000', 2, 2) : blink(file, `${200 + 11 * i}x200`, i % 2 ? 4 : 20)));
+  files.splice(3, 0, join(root, 'missing.gif'));
+  files.splice(6, 0, join(root, 'text.gif'));
+  writeFileSync(files[6], 'not a picture');
+  const answer = (promise: Promise<unknown>) => promise.then((r) => JSON.stringify(r), (e: Error) => `error: ${e.message}`);
+  const many = screenMany(files, {}, 3);
+  const verdicts = new Set<string>();
+  for (const [i, file] of files.entries()) {
+    const got = await answer(many(i));
+    assert.equal(got, await answer(screen(file)), file);
+    verdicts.add(/"verdict":"(\w+)"/.exec(got)?.[1] ?? 'error');
+  }
+  assert.deepEqual([...verdicts].sort(), ['error', 'fail', 'pass']);
 });
 
 test('an error that ffmpeg prints right after its progress line is not lost', { skip: noShell }, async (t) => {

@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
-import { damagedGifCountMessage, GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
+import { damagedGifCountMessage, GIF_FRAME_CACHE_BYTES, GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import type { MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
@@ -28,6 +28,8 @@ export interface OpenOptions {
   reuseGifFrames?: boolean;
   /** The same for the frames of a video. */
   reuseVideoFrames?: boolean;
+  /** Decoded pictures of one GIF kept in memory, in bytes (default GIF_FRAME_CACHE_BYTES). Changes speed, not results. */
+  gifCacheBytes?: number;
 }
 
 export interface Source {
@@ -186,7 +188,8 @@ function transparentNote(subject: string, background?: [number, number, number])
 }
 
 function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source {
-  const playback = new GifPlayback(new GifDecoder(readFileSync(file), { background: opts.background }));
+  const decoder = new GifDecoder(readFileSync(file), { background: opts.background });
+  const playback = new GifPlayback(decoder, decoder.decodedPictureBytes <= (opts.gifCacheBytes ?? GIF_FRAME_CACHE_BYTES) ? 'cache' : 'replay');
   const gif = playback;
   const cached = playback.usesCache;
   const d = resolveDisplay(display, gif.width, gif.height, 'gif');

@@ -9,7 +9,8 @@ import { formatText } from './core/format.ts';
 import { VERSION } from './core/analyzer.ts';
 import type { AreaRule, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
-import { defaultFixPath, fix, sameFile, screen, toSarif } from './node/screen.ts';
+import { defaultFixPath, fix, sameFile, toSarif } from './node/screen.ts';
+import { screenMany } from './node/screen-many.ts';
 import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
@@ -213,10 +214,11 @@ async function main(argv: string[]): Promise<number> {
   const jsonOut: unknown[] = [];
   /** True once the message on installing ffmpeg was printed; GIFs, PNG folders and pages are screened without it. */
   let toolMissing = false;
-  for (const input of inputs) {
+  const screened = values.fix ? null : screenMany(inputs, opts);
+  for (const [index, input] of inputs.entries()) {
     try {
       let report: Report;
-      if (values.fix) {
+      if (!screened) {
         if (/^https?:\/\//i.test(input)) throw new Error('--fix works on video files and GIFs, not URLs');
         if (
           /^file:\/\//i.test(input) ||
@@ -245,7 +247,7 @@ async function main(argv: string[]): Promise<number> {
         }
         reports.push(res.before, res.after);
       } else {
-        report = await screen(input, opts);
+        report = await screened(index);
         reports.push(report);
         jsonOut.push(strip(report, values.timeline));
         if (!values.json) printText(values.quiet ? quietLine(report, opts.loop) : formatText(report, { color }));
