@@ -270,6 +270,19 @@ interface CdpNode {
   shadowRoots?: (CdpNode & { shadowRootType?: string })[];
 }
 
+async function launchChromium(pw: typeof import('playwright-core')) {
+  try {
+    return await pw.chromium.launch({ headless: true });
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("Executable doesn't exist")) {
+      throw new Error(
+        'Chromium for playwright-core is not installed. Run `npx playwright-core install chromium` and screen the page again.',
+      );
+    }
+    throw e;
+  }
+}
+
 export async function openUrl(input: string, opts: OpenOptions): Promise<Source> {
   let url = input;
   if (!/^[a-z]+:\/\//i.test(input) && existsSync(input)) url = pathToFileURL(resolve(input)).href;
@@ -297,7 +310,7 @@ export async function openUrl(input: string, opts: OpenOptions): Promise<Source>
     });
   }
   const frames = (async function* () {
-    const browser = await pw.chromium.launch({ headless: true });
+    const browser = await launchChromium(pw);
     try {
       const context = await browser.newContext({
         viewport: { width: d.width, height: d.height },

@@ -1,9 +1,9 @@
 // Web page mode: Chromium under a controlled clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { OUT, writeClip } from './helpers.ts';
+import { OUT, runCli, writeClip } from './helpers.ts';
 import { css, msgs, page, run, short, stillPng } from './url-page.ts';
 
 test('CSS keyframes at 4 flashes a second fail, at 2 a second pass (stepped animation time)', () => {
@@ -119,4 +119,14 @@ test('an iframe added and removed during capture leaves a coverage warning', () 
   </script>`));
   assert.equal(r.complete, false, msgs(r));
   assert.ok(r.reasons.some((x) => x.code === 'uncontrolled-content' && /iframe/.test(x.message)), msgs(r));
+});
+
+test('a missing Chromium build gives the playwright-core install command', () => {
+  const browsers = mkdtempSync(join(OUT, 'missing-chromium-'));
+  const r = runCli([page('missing-chromium', '<p>Still</p>'), '--duration', '0.1', '--settle', '0'], {
+    PLAYWRIGHT_BROWSERS_PATH: browsers,
+  });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /npx playwright-core install chromium/);
+  assert.doesNotMatch(r.stderr, /npx playwright install(?!-core)/);
 });

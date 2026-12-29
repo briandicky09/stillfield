@@ -35,12 +35,13 @@ git clone https://github.com/draarivpatel-ui/stillfield.git
 cd stillfield
 npm install
 node src/cli.ts clip.mp4               # your own video or GIF; Node runs the TypeScript sources directly
-npm run build && npm link              # optional: a `stillfield` command from dist/
+npm run build                          # optional: build dist/
+npm link                               # optional: a `stillfield` command from dist/
 npx playwright-core install chromium   # only for screening web pages
 ```
 
-`npm link` writes into npm's global folder. If it answers EACCES on Linux, either use the `node` form above or first
-choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
+In cmd, leave off the `#` comments. `npm link` writes into npm's global folder. If it answers EACCES on Linux, either use
+the `node` form above or first choose a user prefix (`npm config set prefix "$HOME/.local"`, with `$HOME/.local/bin` on PATH).
 
 The commands below use `stillfield`. If you did not run `npm link`, replace it with `node src/cli.ts`.
 
@@ -54,6 +55,9 @@ stillfield https://example.com --duration 10
 stillfield clip.mp4 --fix                   # writes clip.reduced.mp4 and screens the written file
 stillfield media/*.mp4 --sarif stillfield.sarif
 ```
+
+The examples use `sh` syntax. In Windows PowerShell and cmd, name each media file instead of using `media/*.mp4`, or use
+Git Bash. In Windows PowerShell 5.1, use `--out report.json` instead of `> report.json`, because redirection writes UTF-16LE.
 
 ```text
 clip.mp4: 256 x 192, 3.00 s, 72 frames at 24.00 fps
