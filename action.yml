@@ -46,10 +46,10 @@ runs:
             apt='apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20'
             get="$apt update -qq && $apt install -y -qq ffmpeg"
             if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ -f /etc/apt/apt-mirrors.txt ]; then
-              # GitHub's machines ask the Azure server of Ubuntu first. When it hangs, take Ubuntu's own.
+              # GitHub's machines have a list of servers, the nearest one first. When that one hangs, leave it out.
               sudo timeout -k 5 240 sh -c "$get" || {
                 echo "ffmpeg could not be installed from the first server. Trying another one."
-                sudo sed -i /azure/d /etc/apt/apt-mirrors.txt
+                sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt
                 sudo timeout -k 5 600 sh -c "dpkg --configure -a && $get"
               }
             else
