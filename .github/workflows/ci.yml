@@ -43,6 +43,8 @@ jobs:
             for try in 1 2 3; do
               sudo timeout -k 5 100 sh -c 'dpkg --configure -a && apt-get update -o Acquire::http::Timeout=15 && apt-get install -y -o Acquire::http::Timeout=15 ffmpeg' && exit 0
               echo "try $try did not finish, $(date -u +%T)"
+              # The Azure server of Ubuntu is sometimes too slow for all three tries. The next one uses Ubuntu's own.
+              sudo sed -i /azure/d /etc/apt/apt-mirrors.txt
             done
             exit 1
           ) > "$RUNNER_TEMP/ffmpeg.log" 2>&1 &
