@@ -299,9 +299,10 @@ test('nothing on screen before the first picture is no fault of the browser', as
     assert.equal(r.status, 0, r.stderr);
     return file;
   };
-  const flash = 'if(mod(N\\,2)\\,235\\,16)';
+  // It flashes only at the start, so that pictures lost there change the answer.
+  const flash = 'if(lt(N\\,10)*mod(N\\,2)\\,235\\,16)';
   const start = ['-output_ts_offset', '1'];
-  // Safari: no picture and no frame until the first one starts.
+  // What Safari does, made in Chromium: no picture and no frame until the first one starts.
   const safari = (from: number) => `${settled(0.126, [0, 1])}
     const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
     const draw = ctx.drawImage;
@@ -321,7 +322,14 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const seen = await dropFile(fails, undefined, safari(1));
   assert.deepEqual(seen.errors, []);
   assert.equal(seen.verdict, 'Fail', seen.reasons);
-  assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
+  const still = await dropFile(calm, undefined, safari(1));
+  assert.deepEqual(still.errors, []);
+  assert.doesNotMatch(still.reasons, /no picture before/);
+  // Pictures that come before the first one of the file say that its clock is not the one of the browser.
+  const early = await dropFile(calm, undefined, safari(0.5));
+  assert.deepEqual(early.errors, []);
+  assert.equal(early.verdict, 'Warning');
+  assert.match(early.reasons, /no picture before 0\.5\d s/);
   // Safari can miss the first picture at the first seek to it, and shows it at the next one.
   const missed = await dropFile(fails, undefined, safari(1) + `{
     const Frame = window.VideoFrame;
