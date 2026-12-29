@@ -23,6 +23,19 @@ function toolReady(name: 'ffmpeg' | 'ffprobe'): boolean {
   return found.has(bin(name));
 }
 
+/** What to say when a tool that answered before does not start any more. All that is remembered of it is forgotten. */
+function notStarted(error: Error): Error {
+  found.clear();
+  versionCache = undefined;
+  vpxCache = undefined;
+  try {
+    requireFfmpeg();
+  } catch (e) {
+    return e as Error;
+  }
+  return error;
+}
+
 export function requireFfmpeg(): void {
   if (!toolReady('ffmpeg') || !toolReady('ffprobe')) {
     throw new ToolMissingError(
@@ -111,6 +124,7 @@ export function probe(file: string): Probe {
     ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
+  if (r.error) throw notStarted(r.error);
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
   const j = JSON.parse(r.stdout);
   // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
@@ -265,6 +279,8 @@ export async function* decodeVideo(
     '-f', 'rawvideo', '-pix_fmt', format, 'pipe:1',
   );
   const p = spawn(bin('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let startError: Error | undefined;
+  p.on('error', (e) => (startError ??= e));
   const frameBytes = width * height * channels * (toSrgb ? 2 : 1);
   const times: number[] = [];
   const durations: number[] = [];
@@ -349,6 +365,7 @@ export async function* decodeVideo(
   }
   const code = await exit;
   status.exitCode = code;
+  if (startError && index === 0) throw notStarted(startError);
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
@@ -516,6 +533,8 @@ function startEncoder(args: string[], out: string): Encoder {
   p.stderr.on('data', (s: string) => (err += s));
   const done = new Promise<number>((res) => p.on('close', (c) => res(c ?? 1)));
   let failed = false;
+  let startError: Error | undefined;
+  p.on('error', (e) => (startError ??= e));
   p.stdin.on('error', () => (failed = true));
   return {
     write(frame: Uint8Array) {
@@ -527,6 +546,7 @@ function startEncoder(args: string[], out: string): Encoder {
     async close() {
       p.stdin.end();
       const code = await done;
+      if (startError) throw notStarted(startError);
       if (code !== 0) throw new Error(`ffmpeg could not write ${out}: ${err.trim()}`);
     },
   };
