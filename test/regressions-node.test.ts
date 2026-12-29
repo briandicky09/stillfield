@@ -1,11 +1,13 @@
 // Regressions: Node side fixes, through the CLI on real files.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, linkSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OUT, runCli, writeClip } from './helpers.ts';
+import { screen } from '../src/node/screen.ts';
 import { parseDisplay } from '../src/node/sources.ts';
 import { ffmpegVersion, passthroughArgs } from '../src/node/ffmpeg.ts';
 import { mp4LastSampleTiming } from '../src/node/mp4-timing.ts';
@@ -406,4 +408,26 @@ test('an MP4 fragment that claims four billion samples without a size for each i
   const start = performance.now();
   assert.deepEqual(mp4LastSampleTiming(file, 1), { samples: count, lastDuration: 0.1 });
   assert.ok(performance.now() - start < 1000);
+});
+
+test('an error that ffmpeg prints right after its progress line is not lost', { skip: noShell }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-progress-'));
+  const before = process.env.FFMPEG_PATH;
+  t.after(() => {
+    if (before === undefined) delete process.env.FFMPEG_PATH;
+    else process.env.FFMPEG_PATH = before;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const file = join(root, 'cut.mkv');
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-c:v', 'mpeg4', '-q:v', '3', file);
+  truncateSync(file, Math.floor(statSync(file).size * 0.6));
+  // ffmpeg itself, only with progress lines all the time instead of twice a second.
+  const busy = join(root, 'ffmpeg');
+  writeFileSync(busy, `#!/bin/sh\nexec ${before ?? 'ffmpeg'} -stats_period 0.000001 "$@"\n`);
+  chmodSync(busy, 0o755);
+  const expected = await screen(file);
+  assert.match(JSON.stringify(expected.reasons), /ffmpeg reported damaged or missing data/);
+  process.env.FFMPEG_PATH = busy;
+  const strip = (reasons: unknown) => JSON.stringify(reasons).replace(/0x[0-9a-f]+/g, '');
+  for (let i = 0; i < 5; i++) assert.equal(strip((await screen(file)).reasons), strip(expected.reasons));
 });

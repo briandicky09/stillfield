@@ -244,7 +244,8 @@ export async function* decodeVideo(
   const toSrgb = srgbConverter(info.transfer, info.primaries);
   const channels = info.alpha ? 4 : 3;
   const format = toSrgb ? (info.alpha ? 'rgba64le' : 'rgb48le') : info.alpha ? 'rgba' : 'rgb24';
-  const args = ['-hide_banner', '-nostdin', '-loglevel', 'info'];
+  // The progress line ends without a line break, so an error printed after it would not be recognised.
+  const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
   args.push('-i', file);
