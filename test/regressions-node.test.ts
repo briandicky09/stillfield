@@ -433,6 +433,41 @@ test('GIFs on several threads give the reports of one after the other, in order'
   assert.deepEqual([...verdicts].sort(), ['error', 'fail', 'pass']);
 });
 
+test('an error that ffmpeg prints into the line of a frame is not lost', { skip: noShell }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-joined-'));
+  const before = process.env.FFMPEG_PATH;
+  t.after(() => {
+    if (before === undefined) delete process.env.FFMPEG_PATH;
+    else process.env.FFMPEG_PATH = before;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const file = join(root, 'cut.mkv');
+  // The title must not count as an error, wherever it is printed.
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-metadata', 'title=corrupt', '-c:v', 'mpeg4', '-q:v', '3', file);
+  const whole = await screen(file);
+  assert.equal(whole.complete, true, JSON.stringify(whole.reasons));
+  truncateSync(file, Math.floor(statSync(file).size * 0.6));
+  const expected = await screen(file);
+  assert.match(JSON.stringify(expected.reasons), /ffmpeg reported damaged or missing data/);
+  // The real messages of ffmpeg. Each error moves to the end of a frame's line and loses its tag, as in av_log of
+  // ffmpeg when another thread logs between the two calls of showinfo.
+  writeFileSync(join(root, 'join.mjs'), `import { createInterface } from 'node:readline';
+    let frame = null, moved = 0; const errors = [];
+    const flush = () => { if (frame !== null) { const e = errors.shift(); if (e) moved++; console.error(frame + (e ?? '')); if (e) console.error('[Parsed_showinfo_1 @ 0x1] '); } frame = null; };
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      if (/Parsed_showinfo.* pts:/.test(line)) { flush(); frame = line; }
+      else if (/^\\[.*(corrupt|Invalid|prematurely|rror)/.test(line)) errors.push(line.replace(/^(\\[[^\\]]*\\] ?)+/, ''));
+      else { flush(); console.error(line); }
+    }).on('close', () => { flush(); if (errors.length || !moved) console.error('[test] Invalid data found: not every message could be joined'); });`);
+  const joined = join(root, 'ffmpeg');
+  writeFileSync(joined, `#!/bin/sh\nif [ "$2" != -nostdin ]; then exec ${before ?? 'ffmpeg'} "$@"; fi\n{ ${before ?? 'ffmpeg'} "$@" 2>&1 >&3 3>&- | '${process.execPath}' '${root}/join.mjs' 3>&-; } 3>&1\n`);
+  chmodSync(joined, 0o755);
+  process.env.FFMPEG_PATH = joined;
+  const report = await screen(file);
+  const strip = (reasons: unknown) => JSON.stringify(reasons).replace(/\[[^\]"]* @ 0x[0-9a-f]+\] /g, '');
+  assert.equal(strip(report.reasons), strip(expected.reasons));
+});
+
 test('an error that ffmpeg prints right after its progress line is not lost', { skip: noShell }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-progress-'));
   const before = process.env.FFMPEG_PATH;

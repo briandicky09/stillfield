@@ -228,11 +228,17 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
  */
-const DECODE_ERROR = /^(?:(?:\[[^\]]+\]\s*)+.*(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)|Error while decoding)/i;
+const DECODE_ERROR = new RegExp(`^(?:(?:\\[[^\\]]+\\]\\s*)+.*${FAULT}|Error while decoding)`, 'i');
+/**
+ * Up to ffmpeg 8.0 showinfo writes the line of a frame first and its line break after that. An error of another thread
+ * can come in between. It then ends that line, without its component tag.
+ */
+const JOINED_ERROR = new RegExp(`^\\[Parsed_showinfo[^\\]]*\\].*?\\btype:\\S (?=\\S)(.*${FAULT}.*)`, 'i');
 
 let vpxCache: string | undefined;
 /** ffmpeg's own VP8 and VP9 decoders drop the alpha layer of a WebM file; libvpx reads it. */
@@ -302,9 +308,10 @@ export async function* decodeVideo(
         const d = /\bduration:\s*(\d+)\s+duration_time:\s*([+eE\d.]+)/.exec(line);
         durations.push(d ? (timeBase ? Number(d[1]) * timeBase : Number(d[2])) : NaN);
       }
-      else if (line.trim()) {
-        errTail = line;
-        if (DECODE_ERROR.test(line) && status.errors.length < 20) status.errors.push(line.trim());
+      const message = m ? JOINED_ERROR.exec(line)?.[1] : line;
+      if (message?.trim()) {
+        errTail = message;
+        if ((m || DECODE_ERROR.test(message)) && status.errors.length < 20) status.errors.push(message.trim());
       }
     }
   });
@@ -538,9 +545,10 @@ function startEncoder(args: string[], out: string): Encoder {
   p.stdin.on('error', () => (failed = true));
   return {
     write(frame: Uint8Array) {
+      if (startError) return Promise.reject(notStarted(startError));
       if (failed) return Promise.reject(new Error(`ffmpeg encoder stopped: ${err.trim()}`));
       return new Promise((res, rej) => {
-        p.stdin.write(frame, (e) => (e ? rej(e) : res()));
+        p.stdin.write(frame, (e) => (e ? rej(startError ? notStarted(startError) : e) : res()));
       });
     },
     async close() {
