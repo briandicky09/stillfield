@@ -214,29 +214,26 @@ test('a video that paints nothing after seeking is read from its frames even wit
   const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
     'color=black:s=160x120:r=8,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '2', ...plain(1000), file], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  const broken = (frozen: boolean) => `
+  // The first `good` pictures are drawn, and from then on nothing is.
+  const broken = (good: number) => `
     const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
     const draw = ctx.drawImage;
     ctx.drawImage = function (source, ...args) {
-      if (!(source instanceof HTMLVideoElement)) return draw.call(this, source, ...args);
-      if (${frozen}) { this.fillStyle = '#888'; this.fillRect(...args); }
+      if (!(source instanceof HTMLVideoElement) || source.currentTime < ${good} / 8) draw.call(this, source, ...args);
     };
   `;
   const noTimes = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
-  const recovered = await dropFile(file, undefined, noTimes + broken(false));
-  assert.deepEqual(recovered.errors, []);
-  assert.equal(recovered.verdict, 'Fail');
-  assert.equal(recovered.played, false);
+  for (const good of [0, 1, 5]) {
+    const recovered = await dropFile(file, undefined, noTimes + broken(good));
+    assert.deepEqual(recovered.errors, []);
+    assert.equal(recovered.verdict, 'Fail', `${good} good pictures`);
+    assert.equal(recovered.played, false);
 
-  // Without a second source the white background must not pass for a picture.
-  const blank = await dropFile(file, undefined, broken(false) + 'window.VideoFrame = undefined;');
-  assert.match(blank.errors.join(' '), /did not show.*another browser.*command line/);
-  assert.notEqual(blank.verdict, 'Pass');
-
-  // A frozen, opaque picture is also suspect when a separate reading changes.
-  const frozen = await dropFile(file, undefined, noTimes + broken(true));
-  assert.match(frozen.errors.join(' '), /did not show.*another browser/);
-  assert.notEqual(frozen.verdict, 'Pass');
+    // Without a second source the white background must not pass for a picture.
+    const blank = await dropFile(file, undefined, broken(good) + 'window.VideoFrame = undefined;');
+    assert.match(blank.errors.join(' '), /did not show.*another browser.*command line/);
+    assert.notEqual(blank.verdict, 'Pass');
+  }
 
   const slide = join(root, 'slide.mp4');
   const still = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:r=8', '-t', '2', ...plain(1000), slide], { encoding: 'utf8' });

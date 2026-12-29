@@ -160,12 +160,6 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   }
 }
 
-/** Compare the whole picture, stopping at the first difference. The worker takes ownership of each new buffer. */
-function samePicture(a: Uint32Array, b: Uint32Array): boolean {
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 /** What the page says about a file whose own metadata points past its end: firm when its tables or segment index prove it, narrow when only a box header does. */
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
@@ -359,16 +353,14 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
         let sent = 0;
-        let useFrames = false;
-        let painted = false;
-        let first: Uint32Array | undefined;
-        let other: Uint32Array | undefined;
-        let otherChanged = false;
+        // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
+        let shown = false;
+        let unseen = false;
         const check = new OffscreenCanvas(16, 16).getContext('2d', { willReadFrequently: true })!;
-        const sample = (source: HTMLVideoElement | VideoFrame) => {
+        const paints = (source: HTMLVideoElement | VideoFrame) => {
           check.clearRect(0, 0, 16, 16);
           check.drawImage(source, 0, 0, 16, 16);
-          return new Uint32Array(check.getImageData(0, 0, 16, 16).data.buffer);
+          return new Uint32Array(check.getImageData(0, 0, 16, 16).data.buffer).some((pixel) => pixel !== 0);
         };
         let endTime: number | undefined = lengthKnown ? total : undefined;
         read: for (let i = 0; i < n; i++) {
@@ -383,6 +375,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           }
           let found = false;
           let right = false;
+          let blank = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -398,49 +391,38 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             }
             if (signal.aborted) return;
             // The video can move on to another frame at any moment, so the time and the picture come from one object.
-            const frame: VideoFrame | null = found || useFrames || !sent ? shownFrame(v) : null;
+            let frame = found ? shownFrame(v) : null;
             // Some versions give a rotated video unrotated frames. The size can also change in the middle of a video.
-            const upright = frame?.displayWidth === v.videoWidth && frame.displayHeight === v.videoHeight;
-            // In some browsers drawImage(video) leaves even a fresh canvas untouched after a seek.
-            // A frame can still have the right pixels even when its timestamp is no use to the reader.
-            if (!sent) {
-              painted = sample(found && upright ? frame : v).some(pixel => pixel !== 0);
-              if (!painted && !found && upright) {
-                painted = sample(frame).some(pixel => pixel !== 0);
-                useFrames = painted;
+            const fits = () => frame !== null && frame.displayWidth === v.videoWidth && frame.displayHeight === v.videoHeight;
+            const upright = fits();
+            let source: HTMLVideoElement | VideoFrame = upright ? frame! : v;
+            blank = source === v && !paints(v);
+            if (blank) {
+              frame ??= shownFrame(v);
+              // A frame that is see-through itself draws nothing either, and then nothing is lost.
+              if (fits()) {
+                source = frame!;
+                blank = false;
               }
             }
+            shown ||= paints(source);
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);
-            ctx.drawImage((found || useFrames) && upright ? frame : v, 0, 0, fw, fh);
-            const time = upright ? frame.timestamp / 1e6 : null;
+            ctx.drawImage(source, 0, 0, fw, fh);
+            const time = upright ? frame!.timestamp / 1e6 : null;
             frame?.close();
             right = !found || reader!.drawn(time);
           }
           // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
+          unseen ||= blank;
           const img = ctx.getImageData(0, 0, fw, fh);
-          // A slide can repeat forever. Only distrust a frozen picture if a second reading moves
-          // or neither source painted anything. Stop comparing as soon as the pictures differ.
-          const pixels = new Uint32Array(img.data.buffer);
-          if (!sent) first = pixels.slice();
-          else if (first && !samePicture(first, pixels)) first = undefined;
-          if (first && !otherChanged) {
-            const alt = found || useFrames ? null : shownFrame(v);
-            try {
-              const picture = sample(alt ?? v);
-              if (other) otherChanged = !samePicture(other, picture);
-              else other = picture;
-            } finally {
-              alt?.close();
-            }
-          }
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
-        if (first && sent > 1 && (otherChanged || !painted)) {
+        if (sent && (unseen || !shown)) {
           w.terminate();
           throw new Error('This browser did not show the video frames. Try another browser or screen the file with the Stillfield command line.');
         }
