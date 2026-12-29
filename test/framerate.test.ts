@@ -120,21 +120,39 @@ test('the cut check does not hang on the frame rate, and never walks a WebM', as
   assert.equal(await cutShort(new Blob([cut])), 'cut');
 });
 
-test('a WebM or Matroska file that declares more than it holds is cut short', async () => {
+test('a WebM or Matroska file that declares more than it holds is cut short, wherever it ends', async () => {
   const webm = readFileSync(make('rate-cut-check.webm', '24', ['-c:v', 'libvpx-vp9', '-b:v', '200k', '-deadline', 'realtime']));
-  const mkv = readFileSync(make('rate-cut-check.mkv', '24', ['-c:v', 'libx264']));
+  const mkv = readFileSync(make('rate-cut-check.mkv', '24', ['-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p']));
   for (const data of [webm, mkv]) {
+    const whole = (await detectFrameRate(new Blob([data])))!;
     assert.equal(await cutShort(new Blob([data])), null);
+    assert.equal(whole.cut, false);
+    assert.equal(whole.frames!.to, 48);
     assert.equal(await cutShort(new Blob([data, new Uint8Array(500)])), null); // more behind the end is no cut
-    assert.equal(await cutShort(new Blob([data.subarray(0, data.length - 1)])), 'cut');
-    assert.equal(await cutShort(new Blob([data.subarray(0, data.length >> 1)])), 'cut');
-    // A recording that was never finished has a Segment of unknown size.
+    // Every byte of the last second or so: the header of a block, its picture, the next one, the index behind them.
+    const all = Array.from(whole.frames!.at);
+    let last = 48;
+    for (let end = data.length - 1; end > data.length - 4000 && end > 1000; end -= end > data.length - 400 ? 1 : 7) {
+      const blob = new Blob([data.subarray(0, end)]);
+      assert.equal(await cutShort(blob), 'short', `cut at ${end}`);
+      const rate = (await detectFrameRate(blob))!;
+      assert.equal(rate.cut, true);
+      const left = Array.from(rate.frames!.at);
+      assert.deepEqual(left, all.slice(0, left.length), `cut at ${end}`); // no time is made up
+      assert.ok(left.length <= last);
+      last = left.length;
+    }
+    assert.ok(last < 48);
+    // A writer that never knew the size of the Segment. Only a part cut in the middle proves something then.
     const open = Buffer.from(data);
     const at = open.indexOf(Buffer.from('18538067', 'hex')) + 4;
     assert.equal(open[at], 0x01);
     open.fill(0xff, at + 1, at + 8);
     assert.equal(await cutShort(new Blob([open])), null);
-    assert.equal(await cutShort(new Blob([open.subarray(0, open.length >> 1)])), null);
+    assert.equal(await cutShort(new Blob([open.subarray(0, open.length >> 1)])), 'short');
+    // Two files one after the other, and the second one is cut.
+    assert.equal(await cutShort(new Blob([data, data])), null);
+    assert.equal(await cutShort(new Blob([data, data.subarray(0, data.length >> 1)])), 'short');
   }
 });
 

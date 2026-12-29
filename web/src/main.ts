@@ -164,12 +164,14 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
     ? 'This file is cut short: its own metadata points to media data past the end of the file, so the end could not be screened.'
+    : cut === 'short'
+    ? 'This file is cut short: it declares more data than it holds, so pictures at its end can be missing from this screen.'
     : 'This file may be cut short: its container declares data past the end of the file, but its frame tables could not be read to say which part is missing.';
 
 /** Refuses a file nothing could be decoded from, naming the cut short when the container proves it. */
 async function throwIfUnreadable(blob: Blob, err: unknown): Promise<never> {
   const cut = await cutShort(blob);
-  if (cut === 'cut' || cut === 'maybe') {
+  if (cut && cut !== 'whole') {
     throw new Error(`${cutMessage(cut)} Screen it with the command line, which reports what part could be read.`);
   }
   throw err;
@@ -257,17 +259,19 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const rate = await detectFrameRate(blob);
     // A first picture decoded, so the readable part is screened as it is: a cut short file is marked
     // incomplete rather than refused, and a failure found in the part read still stands.
-    const cut = await cutShort(blob);
+    const cut = rate?.container === 'webm' ? (rate.cut ? 'short' : null) : await cutShort(blob);
     signal.throwIfAborted();
-    const isCut = cut === 'cut' || cut === 'maybe';
+    const isCut = cut !== null && cut !== 'whole';
     // The list of an MP4 that is cut short names frames that are not there: sample what can be read. In a WebM every
-    // frame stands beside its own time, so the list holds only what the file still has.
-    const frames = isCut && rate?.container !== 'webm' ? null : rate?.frames;
+    // frame stands beside its own time, so the list holds only frames that are there.
+    const frames = isCut && cut !== 'short' ? null : rate?.frames;
     if (frames && duration < MAX_SECONDS && frames.at[frames.to - 1] >= duration) {
       // The length in the header can be too short. Chromium finds that out when it reads the end.
       await seekTo(duration);
       duration = v.duration;
     }
+    // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
+    if (cut === 'short' && frames && rate) duration = Math.min(duration, frames.at[frames.to - 1] + 1 / rate.fps);
     const lengthKnown = Number.isFinite(duration) && duration > 0;
     const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
     const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
