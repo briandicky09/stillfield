@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
 import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
 
-async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; verdict: string; tried: boolean }> {
+async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; verdict: string; tried: boolean; title: string }> {
   const page = await browser.newPage();
   await page.addInitScript(`(() => {
     window.__read = [];
@@ -42,9 +42,10 @@ async function read(file: string, init = ''): Promise<{ numbers: number[]; times
   const reasons = (await page.textContent('#reasons')) ?? '';
   const notes = (await page.textContent('#media-line')) ?? '';
   const verdict = (await page.textContent('#verdict')) ?? '';
+  const title = (await page.textContent('#busy-title')) ?? '';
   const tried = await page.evaluate(() => !!(window as unknown as { tried?: boolean }).tried);
   await page.close();
-  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, verdict, tried };
+  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, verdict, tried, title };
 }
 
 const holds = [50, 80, 50, 20, 40, 150, 30, 90];
@@ -452,6 +453,9 @@ for (const [label, fault] of [
     const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, [...plain(1000), '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=40']);
     const r = await read(file, `window.VideoDecoder = class extends VideoDecoder { ${fault} };`);
     assert.ok(r.tried);
+    const restarted = label === 'decoder error' || label === 'missing last frame';
+    assert.equal(r.title, restarted ? 'Screening again from the start' : 'Screening');
+    assert.equal(r.notes.includes('started over with the video player'), restarted);
     assert.match(r.notes, /seeking/);
     assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
     assert.match(r.notes, /60 frames/);

@@ -50,6 +50,7 @@ function newJob(): AbortSignal {
   worker?.terminate();
   worker = null;
   job = new AbortController();
+  $('busy-title').textContent = 'Screening';
   return job.signal;
 }
 
@@ -73,7 +74,6 @@ function show(state: 'empty' | 'busy' | 'error' | 'report'): void {
 
 function busy(name: string, frac: number, detail: string): void {
   show('busy');
-  $('busy-title').textContent = 'Screening';
   $('busy-name').textContent = name;
   const p = Math.max(0, Math.min(1, frac));
   $('meter-fill').style.width = `${(p * 100).toFixed(1)}%`;
@@ -327,13 +327,20 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       try {
         if (rate?.samples && !rate.transfer && frames && !isCut && lengthKnown) {
           const own = [`Decoded by this browser with WebCodecs at each frame's own time (frame rate ${rate.fps.toFixed(3)} fps).`, ...notes];
-          const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, {
-            ...start, media: { ...media, notes: own }, reasons,
+          let started = false;
+          const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, () => {
+            post(w, { ...start, media: { ...media, notes: own }, reasons });
+            started = true;
           }, signal, MAX_SECONDS, waitFor).catch(() => false);
           if (signal.aborted) return;
           if (ok) {
             post(w, { type: 'end', endTime: total, sampled: false });
             return;
+          }
+          if (started) {
+            $('busy-title').textContent = 'Screening again from the start';
+            busy(name, 0, 'The first check could not be verified. Trying again with the video player.');
+            notes.push('The first check could not be verified, so screening started over with the video player.');
           }
         }
         // A fresh start replaces both analyzers, all stills and all counts from a failed decode.
