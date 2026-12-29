@@ -14,6 +14,8 @@ const MAX_FAILED = 5;
 const SLACK = 3e-6;
 /** Frames this close together cannot be told apart. */
 const SAME = 1e-5;
+/** Smallest first step when looking for a picture after a seek. */
+const MIN_STEP = 1e-4;
 
 /** Seeks to a time in seconds. Returns the time of the frame then shown, or null when the browser does not say. */
 export type Seek = (time: number) => Promise<number | null>;
@@ -193,7 +195,9 @@ export class FrameReader {
       // A browser that gives every frame the same time does not name them.
       if (this.seen.size < 2) this.named = false;
     }
-    this.fail();
+    // A hold shorter than the first search step can be jumped over even when the browser still reports trustworthy
+    // times. Count the missing picture, but do not let a burst of such holds turn off checks on later pictures.
+    if (frame + 1 === this.frames.at.length || this.start(frame + 1) - this.start(frame) >= MIN_STEP) this.fail();
     if (!this.named) {
       this.read.add(frame);
       await this.seek(target);
@@ -208,7 +212,7 @@ export class FrameReader {
     let lo = frame ? Math.min(target, this.start(frame - 1)) : 0;
     let hi = Infinity;
     const half = Math.max(0, this.middle(frame) - start);
-    let step = Math.max(1e-4, half / 2);
+    let step = Math.max(MIN_STEP, half / 2);
     // Frames can be reached from a stretch about as long as the time since the frame before.
     const enough = Math.max(SLACK, Math.min(half, frame ? start - this.start(frame - 1) : Infinity) / 8);
     while (shown !== frame) {

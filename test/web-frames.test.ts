@@ -121,6 +121,23 @@ for (const [label, pts, clock, output, time] of HARD) {
   });
 }
 
+test('a burst of one-tick holds cannot give an earlier picture the time of a later one when seeking', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-ticks-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pts = 'floor(N/10)*9000+gt(mod(N,10),0)*(2999+mod(N,10))';
+  const file = writeNumberedClip(join(root, 'ticks.mp4'), 120, pts, 90000, plain(90000));
+  const r = await read(file, 'window.VideoDecoder = undefined;');
+  assert.match(r.notes, /seeking/);
+  assert.ok(r.numbers.length >= 12);
+  r.numbers.forEach((n, i) => {
+    const tick = Math.floor(n / 10) * 9000 + (n % 10 ? 2999 + n % 10 : 0);
+    assert.equal(Math.round(r.times[i] * 90000), tick, `picture ${n} at ${r.times[i]}`);
+    assert.ok(!i || n > r.numbers[i - 1]);
+  });
+  const missed = 120 - r.numbers.length;
+  if (missed) assert.match(r.reasons, new RegExp(`${missed} of the video's 120 frames were not read`));
+});
+
 const vp8 = ['-c:v', 'libvpx', '-b:v', '400k', '-deadline', 'realtime', '-cpu-used', '8', '-auto-alt-ref', '0', '-pix_fmt', 'yuv420p'];
 for (const [label, codec] of [['VP8', vp8], ['VP9', vp9]] as const) {
   test(`every frame is read when the picture size changes in the middle: ${label}`, async (t) => {
