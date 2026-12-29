@@ -8,19 +8,25 @@ import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
 import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
 
-async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string }> {
+async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; tried: boolean }> {
   const page = await browser.newPage();
   await page.addInitScript(`(() => {
     window.__read = [];
     const post = Worker.prototype.postMessage;
     let width = 0;
     Worker.prototype.postMessage = function (m, transfer) {
-      if (m.type === 'start') width = m.width;
+      if (m.type === 'start') { width = m.width; window.__read = []; }
       if (m.type === 'frame') {
         const pixels = new Uint8Array(m.data);
-        const row = Math.floor(pixels.length / 8 / width) * width;
+        const height = pixels.length / 4 / width;
         let number = 0;
-        for (let bit = 0; bit < 16; bit++) number = number * 2 + (pixels[(row + Math.floor((bit + 0.5) * width / 16)) * 4] > 120 ? 1 : 0);
+        for (let bit = 0; bit < 16; bit++) {
+          // A 90 degree turn puts the leftmost column at the bottom.
+          const fraction = (bit + 0.5) / 16;
+          const pixel = height > width ? Math.floor((1 - fraction) * height) * width + Math.floor(width / 2)
+            : Math.floor(height / 2) * width + Math.floor(fraction * width);
+          number = number * 2 + (pixels[pixel * 4] > 120 ? 1 : 0);
+        }
         window.__read.push([number, m.t]);
       }
       return post.call(this, m, transfer);
@@ -35,8 +41,9 @@ async function read(file: string, init = ''): Promise<{ numbers: number[]; times
   const all = await page.evaluate(() => (window as unknown as { __read: [number, number][] }).__read);
   const reasons = (await page.textContent('#reasons')) ?? '';
   const notes = (await page.textContent('#media-line')) ?? '';
+  const tried = await page.evaluate(() => !!(window as unknown as { tried?: boolean }).tried);
   await page.close();
-  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes };
+  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, tried };
 }
 
 const holds = [50, 80, 50, 20, 40, 150, 30, 90];
@@ -66,7 +73,7 @@ for (const [label, name, frames, pts, clock, output, time] of CLIPS) {
     assert.deepEqual(r.numbers, Array.from({ length: frames }, (_, i) => i));
     r.times.forEach((at, i) => assert.ok(Math.abs(at - time(i)) < 5e-6, `frame ${i} at ${at}, not ${time(i)}`));
     assert.doesNotMatch(r.reasons, /not read|its frame rate|frame rate could not/);
-    assert.match(r.notes, /seeking to each frame at its own time/);
+    assert.match(r.notes, /WebCodecs|seeking to each frame at its own time/);
   });
 }
 
@@ -118,6 +125,7 @@ for (const [label, codec] of [['VP8', vp8], ['VP9', vp9]] as const) {
     const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const r = await read(writeResizedClip(root, [...codec]));
+    assert.match(r.notes, /seeking/);
     assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
     r.times.forEach((at, i) => assert.ok(Math.abs(at - i * 0.04) < 0.003, `frame ${i} at ${at}`));
     assert.doesNotMatch(r.reasons, /not read|could not be checked|its frame rate/);
@@ -130,6 +138,7 @@ test('a browser that stops naming its frames in the middle always gets a warning
   const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, plain(1000));
   // From 0.8 s on, no frame can be had from the video.
   const r = await read(file, `
+    window.VideoDecoder = undefined;
     const Frame = VideoFrame;
     window.VideoFrame = function (v) {
       if (v.currentTime > 0.8) throw new Error('no frame');
@@ -145,6 +154,8 @@ test('every frame of a turned video is read', async (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const r = await read(writeTurnedClip(join(root, 'turned.mp4'), writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, plain(1000))));
   assert.match(r.notes, /64 x 256/);
+  assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
+  assert.match(r.notes, /WebCodecs/);
   assert.deepEqual(r.times.map((at) => Math.round(at * 1000)), Array.from({ length: 60 }, (_, i) => i * 40));
   assert.doesNotMatch(r.reasons, /not read|could not be checked|its frame rate/);
 });
@@ -152,9 +163,11 @@ test('every frame of a turned video is read', async (t) => {
 test('a frame the browser never shows is counted in a warning', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, h264(1000));
+  // Give the last frame its full hold too, so a seek can always reach it.
+  const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, [...h264(1000), '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=40']);
   // Every seek into the fifth frame, or just after it, ends in the fourth.
   const r = await read(file, `
+    window.VideoDecoder = undefined;
     const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set(t) { time.set.call(this, t >= 0.16 && t < 0.21 ? 0.14 : t); } });
   `);
@@ -165,8 +178,8 @@ test('a frame the browser never shows is counted in a warning', async (t) => {
 test('without the name of each frame the page goes by the frame rate, as before', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  // Firefox gives every frame the time 0.
-  const firefox = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
+  // Exercise the seeking fallback. Firefox gives every frame from the element the time 0.
+  const firefox = `window.VideoDecoder = undefined; Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
   const steady = await read(writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, h264(1000)), firefox);
   assert.doesNotMatch(steady.reasons, /not read|its frame rate/);
   // Every frame is asked for once. Which one came up cannot be checked without its name.
@@ -261,7 +274,7 @@ test('a video that paints nothing after seeking is read from its frames even wit
       if (!(source instanceof HTMLVideoElement) || source.currentTime < ${good} / 8) draw.call(this, source, ...args);
     };
   `;
-  const noTimes = settled(0.126) + `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
+  const noTimes = settled(0.126) + `window.VideoDecoder = undefined; Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
   for (const good of [0, 1, 5]) {
     const recovered = await dropFile(file, undefined, noTimes + broken(good));
     assert.deepEqual(recovered.errors, []);
@@ -305,7 +318,7 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const start = ['-output_ts_offset', '1'];
   // What Safari does, made in Chromium: no picture and no frame until the first one starts. Chromium moves a seek
   // before that to the first picture, so the time that was asked for is kept beside it.
-  const safari = (from: number) => `${settled(0.126, [0, 0.1, 1])}
+  const safari = (from: number) => `window.VideoDecoder = undefined; ${settled(0.126, [0, 0.1, 1])}
     const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     const asked = new WeakMap();
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
@@ -364,4 +377,95 @@ test('nothing on screen before the first picture is no fault of the browser', as
   assert.equal(missed.verdict, 'Fail', missed.reasons);
   // A gap that goes on after the first picture should be there, or that never ends, is a fault.
   for (const from of [1.6, 9]) assert.match((await dropFile(fails, undefined, safari(from))).errors.join(' '), /did not show/, `until ${from} s`);
+});
+
+test('WebCodecs reads both sides of a long pause with B frames', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-pause-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pts = 'N*1000+46000*gte(N,30)';
+  const r = await read(writeNumberedClip(join(root, 'pause.mp4'), 74, pts, 60000, h264(60000)));
+  assert.doesNotMatch(r.reasons, /not read|could not be checked/);
+  assert.deepEqual(r.numbers, Array.from({ length: 74 }, (_, i) => i));
+  assert.deepEqual(r.times.map((time) => Math.round(time * 60)), r.numbers.map((i) => i + (i >= 30 ? 46 : 0)));
+  assert.match(r.notes, /WebCodecs/);
+});
+
+test('WebCodecs decodes the lead in but screens only pictures shown by the edit list', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-edit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = writeNumberedClip(join(root, 'source.mp4'), 60, 'N*40', 1000, plain(1000));
+  const file = join(root, 'trim.mp4');
+  const cut = spawnSync('ffmpeg', ['-v', 'error', '-ss', '0.4', '-i', source, '-c', 'copy', file], { encoding: 'utf8' });
+  assert.equal(cut.status, 0, cut.stderr);
+  const rate = await detectFrameRate(await openAsBlob(file));
+  assert.ok(rate?.frames?.from, 'the file needs pictures before the cut');
+  const r = await read(file);
+  assert.match(r.notes, /WebCodecs/);
+  assert.deepEqual(r.numbers, Array.from({ length: 50 }, (_, i) => i + 10));
+  assert.deepEqual(r.times.map((time) => Math.round(time * 1000)), r.numbers.map((i) => (i - 10) * 40));
+});
+
+for (const [name, output] of [
+  ['fragmented.mp4', [...h264(1000), '-g', '10', '-movflags', 'frag_keyframe+empty_moov+default_base_moof']],
+  ['vp9.webm', vp9],
+  ['vp8.webm', vp8],
+] as const) {
+  test(`WebCodecs reads every picture of ${name} without video element timestamps`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-decode-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = writeNumberedClip(join(root, name), 48, 'N*40', 1000, [...output]);
+    const r = await read(file, `window.VideoFrame = class extends VideoFrame {
+      constructor(source, ...rest) {
+        super(source, ...rest);
+        if (source instanceof HTMLVideoElement) Object.defineProperty(this, 'timestamp', { value: 0 });
+      }
+    };`);
+    assert.match(r.notes, /WebCodecs/);
+    assert.deepEqual(r.numbers, Array.from({ length: 48 }, (_, i) => i));
+    assert.deepEqual(r.times.map((time) => Math.round((time - r.times[0]) * 1000)), r.numbers.map((i) => i * 40));
+  });
+}
+
+for (const [label, fault] of [
+  ['unsupported codec', 'static async isConfigSupported() { window.tried = true; return { supported: false }; }'],
+  ['decoder error', 'decode(chunk) { if (window.__read.length >= 8) { window.tried = true; throw new Error("decode failed"); } super.decode(chunk); }'],
+  ['wrong first picture', `constructor(init) {
+    super({ ...init, output(frame) {
+      if (!window.tried) {
+        window.tried = true;
+        const canvas = new OffscreenCanvas(256, 64);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, 256, 64);
+        const other = new VideoFrame(canvas, { timestamp: frame.timestamp });
+        frame.close();
+        init.output(other);
+      } else init.output(frame);
+    } });
+  }`],
+  ['missing last frame', 'decode(chunk) { if (chunk.timestamp === 2360000) window.tried = true; else super.decode(chunk); }'],
+]) {
+  test(`seeking starts over after a WebCodecs failure: ${label}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-fallback-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, [...plain(1000), '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=40']);
+    const r = await read(file, `window.VideoDecoder = class extends VideoDecoder { ${fault} };`);
+    assert.ok(r.tried);
+    assert.match(r.notes, /seeking/);
+    assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
+    assert.match(r.notes, /60 frames/);
+    assert.doesNotMatch(r.reasons, /not read|could not be checked/);
+  });
+}
+
+test('WebCodecs stops before the frame at 300 seconds and reports the limit', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'long.mp4'), 65, 'N*5000', 1000, h264(1000));
+  const r = await read(file);
+  assert.match(r.notes, /WebCodecs/);
+  assert.match(r.reasons, /Only the first 300 s/);
+  assert.doesNotMatch(r.reasons, /every frame was screened/);
+  assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
+  assert.deepEqual(r.times, r.numbers.map((i) => i * 5));
 });

@@ -286,7 +286,11 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   such a page never reads as a plain pass.
 - **Web page (browser)**: never plays dropped media. It reads the time of every frame from the container (MP4 and MOV
   sample durations, composition offsets and edit list; fragmented MP4 from its fragments; WebM and Matroska block
-  times) and by default seeks to the middle
+  times). On Auto, when the browser supports the codec, it can send the encoded samples in file order to WebCodecs
+  for MP4 (H.264, HEVC, VP9 or AV1) and WebM (VP8, VP9 or AV1). It checks the first shown picture against the video
+  element and the time of every output against the file. Only pictures in the edit are screened. An error, a change
+  in picture size or a missing, extra or out of order frame discards that analysis.
+  When this path is unavailable or fails, the page starts from the beginning and seeks to the middle
   of each frame's own hold, for up to 20,000 frames. The analyzer gets each picture at its own time. A browser can show
   the frame before the one asked for, above all when the frame rate varies. Chromium names the frame on screen
   (`VideoFrame.timestamp`): the page seeks again until it is the right one, and a `sample-rate` warning counts the
