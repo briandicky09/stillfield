@@ -384,8 +384,9 @@ function readTrun(b: Uint8Array, box: Box): TrunData | null {
   if (hasFlags) out.flags = [];
   if (hasDur) out.durations = [];
   if (hasCto) out.ctos = [];
-  // Sample fields are interleaved per sample: duration, size, flags, composition offset.
-  for (let i = 0; i < count; i++) {
+  // Sample fields are interleaved per sample: duration, size, flags, composition offset. A run without any
+  // only claims a number of samples: counting to it would freeze the page in a file with many such runs.
+  for (let i = 0; stride && i < count; i++) {
     if (hasDur) { if (p + 4 > box.end) return null; out.durations!.push(u32(b, p)); p += 4; }
     if (hasSize) { if (p + 4 > box.end) return null; out.sizes!.push(u32(b, p)); p += 4; }
     if (hasFlags) { if (p + 4 > box.end) return null; out.flags!.push(u32(b, p)); p += 4; }

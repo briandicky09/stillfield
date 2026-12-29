@@ -927,6 +927,21 @@ test('fragmented MP4: too many samples gives no rate', async () => {
   assert.equal(await detectFrameRate(new Blob([file])), null);
 });
 
+test('fragmented MP4: runs of another track that only claim many samples do not freeze the page', async () => {
+  const real = readFileSync(make('claims.mp4', '30', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof']));
+  // 16 bytes each, and each says that it holds a million samples of one byte.
+  const claims = Array.from({ length: 200 }, () => fragTrun(0, 0, 1_000_000));
+  const moof = (time: number) => cutBox('moof',
+    cutBox('traf', fragTfhd(0x000010, 2, 1), ...claims),
+    cutBox('traf', fragTfhd(0x020008, 1, 512), fragTfdt(0, time), fragTrun(0, 0x000200, 1, 10)));
+  const file = Buffer.concat([real, ...Array.from({ length: 100 }, (_, i) => moof(100_000 + i * 512))]);
+  const start = performance.now();
+  const rate = await detectFrameRate(new Blob([file]), true);
+  const ms = performance.now() - start;
+  assert.equal(rate?.samples?.list.length, 160);
+  assert.ok(ms < 2000, `${Math.round(ms)} ms for ${file.length} bytes`);
+});
+
 test('fragmented MP4: real ffmpeg files match ffprobe packet times', async () => {
   // Make a real fragmented MP4 with ffmpeg and compare every frame time with ffprobe.
   // packet=pts_time reads from the container, as this code does, rather than from decoded frames.
