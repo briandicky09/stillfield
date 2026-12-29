@@ -125,6 +125,11 @@ function displayFor(spec: string, w: number, h: number, kind: 'video' | 'gif'): 
 
 function runJob(signal: AbortSignal, start: (w: Worker) => Promise<void>, name: string, synthetic: boolean, expectSeconds: number): void {
   const w = newWorker();
+  // The analysis itself broke. End the job, so that no other way of reading starts and takes the message off the page.
+  const stop = (message: string) => {
+    fail(message);
+    job.abort();
+  };
   const t0 = performance.now();
   busy(name, 0, 'Starting');
   w.onmessage = (e: MessageEvent<FromWorker>) => {
@@ -137,11 +142,11 @@ function runJob(signal: AbortSignal, start: (w: Worker) => Promise<void>, name: 
       current = { before: m.before, after: m.after, stills: m.stills, snaps: m.snaps, name, synthetic };
       render(current);
     } else if (m.type === 'error') {
-      fail(m.message);
+      stop(m.message);
     }
   };
   w.onerror = (e) => {
-    if (!signal.aborted) fail(`The analysis stopped: ${e.message}`);
+    if (!signal.aborted) stop(`The analysis stopped: ${e.message}`);
   };
   start(w).catch((err) => {
     if (!signal.aborted) fail(err instanceof Error ? err.message : String(err));

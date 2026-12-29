@@ -84,7 +84,6 @@ export async function decodeVideo(blob: Blob, video: HTMLVideoElement, samples: 
   const fail = () => { failed = true; wake(); };
   const progress = (e: MessageEvent<FromWorker>) => {
     if (e.data.type === 'progress') { analyzed = e.data.frames; wake(); }
-    if (e.data.type === 'error') fail();
   };
   let geometry: string | undefined;
   const decoder = new VideoDecoder({

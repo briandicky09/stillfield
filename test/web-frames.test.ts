@@ -604,3 +604,28 @@ test('a video longer than the limit and than its header says is compared from it
   assert.match(r.reasons, /Only the first 300 s/);
   assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
 });
+
+test('the message of a broken analysis stays, and nothing starts over', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-broken-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, plain(1000));
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await page.addInitScript(`{
+    window.starts = 0;
+    let frames = 0;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, transfer) {
+      if (m.type === 'start') window.starts++;
+      if (m.type === 'frame' && ++frames === 10) this.dispatchEvent(new MessageEvent('message', { data: { type: 'error', message: 'the analysis broke' } }));
+      return post.call(this, m, transfer);
+    };
+  }`);
+  await page.goto(`${base}/index.html`);
+  await page.setInputFiles('#file', file);
+  await page.waitForSelector('#error:not([hidden])');
+  await page.waitForTimeout(1000);
+  assert.equal(await page.locator('#error:not([hidden])').count(), 1);
+  assert.equal(await page.textContent('#error-text'), 'the analysis broke');
+  assert.equal(await page.evaluate(() => (window as unknown as { starts: number }).starts), 1);
+});
