@@ -15,8 +15,29 @@ export function hasTool(name: 'ffmpeg' | 'ffprobe'): boolean {
   return r.status === 0;
 }
 
+/** The tools that answered, by path. Asking starts a program, and one video needs them several times. */
+const found = new Set<string>();
+
+function toolReady(name: 'ffmpeg' | 'ffprobe'): boolean {
+  if (!found.has(bin(name)) && hasTool(name)) found.add(bin(name));
+  return found.has(bin(name));
+}
+
+/** What to say when a tool that answered before does not start any more. All that is remembered of it is forgotten. */
+function notStarted(error: Error): Error {
+  found.clear();
+  versionCache = undefined;
+  vpxCache = undefined;
+  try {
+    requireFfmpeg();
+  } catch (e) {
+    return e as Error;
+  }
+  return error;
+}
+
 export function requireFfmpeg(): void {
-  if (!hasTool('ffmpeg') || !hasTool('ffprobe')) {
+  if (!toolReady('ffmpeg') || !toolReady('ffprobe')) {
     throw new ToolMissingError(
       'ffmpeg and ffprobe are needed to read video and for --fix (ffmpeg 4.4 or newer). Install ffmpeg (https://ffmpeg.org/download.html, or ' +
         '`brew install ffmpeg`, `apt install ffmpeg`, `winget install ffmpeg`), or set FFMPEG_PATH and FFPROBE_PATH. ' +
@@ -103,6 +124,7 @@ export function probe(file: string): Probe {
     ['-v', 'error', '-show_entries', 'stream=index,id,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,pix_fmt,color_transfer,color_primaries,color_space,sample_aspect_ratio,field_order:stream_disposition=default,attached_pic:stream_side_data_list:stream_tags=rotate,DURATION,alpha_mode:format=duration,start_time,format_name:format_tags=encoder,ENCODER', '-of', 'json', localPath(file)],
     { encoding: 'utf8', maxBuffer: 16 << 20 },
   );
+  if (r.error) throw notStarted(r.error);
   if (r.status !== 0) throw new Error(`ffprobe could not read ${file}: ${(r.stderr || '').trim().split('\n').pop()}`);
   const j = JSON.parse(r.stdout);
   // A cover picture is not the video. Among several streams players show the default one; an animated AVIF also holds
@@ -206,11 +228,17 @@ export interface DecodeStatus {
   transparent?: boolean;
 }
 
+const FAULT = '(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)';
 /**
  * ffmpeg's own error lines: they start with a component tag like `[h264 @ 0x...]` (or, in ffmpeg 4.x, with
  * "Error while decoding"). Other stderr lines (input name, metadata) are never matched, whatever they contain.
  */
-const DECODE_ERROR = /^(?:(?:\[[^\]]+\]\s*)+.*(?:Decoding error|Invalid data found|partial file|File ended prematurely|corrupt|error while decoding|concealing|Invalid NAL|missing picture)|Error while decoding)/i;
+const DECODE_ERROR = new RegExp(`^(?:(?:\\[[^\\]]+\\]\\s*)+.*${FAULT}|Error while decoding)`, 'i');
+/**
+ * Up to ffmpeg 8.0 showinfo writes the line of a frame first and its line break after that. An error of another thread
+ * can come in between. It then ends that line, without its component tag.
+ */
+const JOINED_ERROR = new RegExp(`^\\[Parsed_showinfo[^\\]]*\\].*?\\btype:\\S (?=\\S)(.*${FAULT}.*)`, 'i');
 
 let vpxCache: string | undefined;
 /** ffmpeg's own VP8 and VP9 decoders drop the alpha layer of a WebM file; libvpx reads it. */
@@ -229,13 +257,14 @@ function inputMatrix(info: Probe, hdr: boolean): string {
 
 /**
  * Decodes a video to 8 bit sRGB frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
- * Frames keep their own timing (variable frame rate is preserved).
+ * Frames keep their own timing (variable frame rate is preserved). With `reuse` one buffer is rewritten for every
+ * frame, so the caller must not keep it.
  */
 export async function* decodeVideo(
   file: string,
   width: number,
   height: number,
-  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number] },
+  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number]; reuse?: boolean },
 ): AsyncGenerator<DecodedFrame> {
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
@@ -244,17 +273,20 @@ export async function* decodeVideo(
   const toSrgb = srgbConverter(info.transfer, info.primaries);
   const channels = info.alpha ? 4 : 3;
   const format = toSrgb ? (info.alpha ? 'rgba64le' : 'rgb48le') : info.alpha ? 'rgba' : 'rgb24';
-  const args = ['-hide_banner', '-nostdin', '-loglevel', 'info'];
+  // The progress line ends without a line break, so an error printed after it would not be recognised.
+  const args = ['-hide_banner', '-nostdin', '-nostats', '-loglevel', 'info'];
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
   args.push('-i', file);
   args.push(
     '-map', `0:${info.streamIndex}`,
-    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
+    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo=checksum=0`,
     ...passthroughArgs(),
     '-f', 'rawvideo', '-pix_fmt', format, 'pipe:1',
   );
   const p = spawn(bin('ffmpeg'), args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let startError: Error | undefined;
+  p.on('error', (e) => (startError ??= e));
   const frameBytes = width * height * channels * (toSrgb ? 2 : 1);
   const times: number[] = [];
   const durations: number[] = [];
@@ -276,14 +308,15 @@ export async function* decodeVideo(
         const d = /\bduration:\s*(\d+)\s+duration_time:\s*([+eE\d.]+)/.exec(line);
         durations.push(d ? (timeBase ? Number(d[1]) * timeBase : Number(d[2])) : NaN);
       }
-      else if (line.trim()) {
-        errTail = line;
-        if (DECODE_ERROR.test(line) && status.errors.length < 20) status.errors.push(line.trim());
+      const message = m ? JOINED_ERROR.exec(line)?.[1] : line;
+      if (message?.trim()) {
+        errTail = message;
+        if ((m || DECODE_ERROR.test(message)) && status.errors.length < 20) status.errors.push(message.trim());
       }
     }
   });
   const exit = new Promise<number>((res) => p.on('close', (code) => res(code ?? 1)));
-  let pending: Buffer[] = [];
+  let frame: Uint8Array | null = null;
   let have = 0;
   let index = 0;
   let firstPts: number | null = null;
@@ -293,11 +326,16 @@ export async function* decodeVideo(
     return times[i];
   };
   for await (const chunk of p.stdout as AsyncIterable<Buffer>) {
-    pending.push(chunk);
-    have += chunk.length;
-    while (have >= frameBytes) {
-      const all = Buffer.concat(pending);
-      let data: Uint8Array = new Uint8Array(all.buffer, all.byteOffset, frameBytes).slice();
+    for (let at = 0; at < chunk.length;) {
+      frame ??= new Uint8Array(frameBytes);
+      const part = chunk.subarray(at, at + frameBytes - have);
+      frame.set(part, have);
+      at += part.length;
+      have += part.length;
+      if (have < frameBytes) break;
+      let data: Uint8Array = frame;
+      if (!opts.reuse) frame = null;
+      have = 0;
       let steps: Float32Array | undefined;
       if (toSrgb) ({ rgb: data, steps } = toSrgb(new Uint16Array(data.buffer), channels));
       if (info.alpha) {
@@ -305,9 +343,6 @@ export async function* decodeVideo(
         data = flat.rgb;
         if (flat.transparent) status.transparent = true;
       }
-      const rest = all.subarray(frameBytes);
-      pending = rest.length ? [rest] : [];
-      have = rest.length;
       let t = await waitTime(index);
       if (t === undefined || !Number.isFinite(t)) t = lastPts === null ? 0 : lastPts + 1 / fps;
       lastPts = t;
@@ -337,6 +372,7 @@ export async function* decodeVideo(
   }
   const code = await exit;
   status.exitCode = code;
+  if (startError && index === 0) throw notStarted(startError);
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
@@ -504,17 +540,21 @@ function startEncoder(args: string[], out: string): Encoder {
   p.stderr.on('data', (s: string) => (err += s));
   const done = new Promise<number>((res) => p.on('close', (c) => res(c ?? 1)));
   let failed = false;
+  let startError: Error | undefined;
+  p.on('error', (e) => (startError ??= e));
   p.stdin.on('error', () => (failed = true));
   return {
     write(frame: Uint8Array) {
+      if (startError) return Promise.reject(notStarted(startError));
       if (failed) return Promise.reject(new Error(`ffmpeg encoder stopped: ${err.trim()}`));
       return new Promise((res, rej) => {
-        p.stdin.write(frame, (e) => (e ? rej(e) : res()));
+        p.stdin.write(frame, (e) => (e ? rej(startError ? notStarted(startError) : e) : res()));
       });
     },
     async close() {
       p.stdin.end();
       const code = await done;
+      if (startError) throw notStarted(startError);
       if (code !== 0) throw new Error(`ffmpeg could not write ${out}: ${err.trim()}`);
     },
   };

@@ -2,6 +2,8 @@
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -104,4 +106,32 @@ test('screen_media refuses invalid area values and unknown settings instead of u
   assert.deepEqual(replies.map((x) => x.result.isError), [true, true, false]);
   assert.match(replies[0].result.content[0].text, /area must be/);
   assert.match(replies[1].result.content[0].text, /areaRule/);
+});
+
+test('ffmpeg can go away while the server runs, and come back', { skip: process.platform === 'win32' && 'needs a POSIX shell' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-gone-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const video = await writeClip('pass-full-2hz', '.mp4');
+  const env = { ...process.env, FFMPEG_PATH: join(root, 'ffmpeg'), FFPROBE_PATH: join(root, 'ffprobe') } as Record<string, string>;
+  const install = (name: 'ffmpeg' | 'ffprobe') => {
+    writeFileSync(join(root, name), `#!/bin/sh\nexec ${process.env[`${name.toUpperCase()}_PATH`] ?? name} "$@"\n`);
+    chmodSync(join(root, name), 0o755);
+  };
+  install('ffmpeg');
+  install('ffprobe');
+  const client = new Client({ name: 'stillfield-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(import.meta.dirname, '..', 'src', 'mcp.ts')], env, stderr: 'pipe' }));
+  t.after(() => client.close());
+  const answer = async () => {
+    const r = await client.callTool({ name: 'screen_media', arguments: { path_or_url: video } });
+    return (r.content as { text: string }[])[0].text;
+  };
+  assert.match(await answer(), /PASS/);
+  for (const name of ['ffmpeg', 'ffprobe'] as const) {
+    rmSync(join(root, name));
+    assert.match(await answer(), /ffmpeg and ffprobe are needed/, `${name} is gone`);
+    assert.match(await answer(), /ffmpeg and ffprobe are needed/, `${name} is still gone`);
+    install(name);
+    assert.match(await answer(), /PASS/, `${name} is back`);
+  }
 });
