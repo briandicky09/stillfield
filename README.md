@@ -101,7 +101,7 @@ jobs:
         with: { fail-on: fail }
 ```
 
-If your media is in Git LFS, add `lfs: true` to `actions/checkout`. Without it the files are only pointers, and the job says so.
+If your media is in Git LFS, add `lfs: true` beside `fetch-depth: 2`. Without it the files are only pointers, and the job says so.
 
 Inputs: `paths` (files or globs; empty means changed media), `extensions`, `area`, `display`, `fail-on`, `sarif`.
 It writes a job summary table, file annotations and a SARIF file, and sets `verdict`. The Action is tested with

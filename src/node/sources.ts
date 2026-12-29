@@ -110,17 +110,26 @@ export function isUrl(s: string): boolean {
 
 const IMAGE_EXT = new Set(['.png', '.apng']);
 
+/** Without Git LFS, a checkout has a small text file in the place of each large one. */
+export function isLfsPointer(bytes: Buffer): boolean {
+  return bytes.length < 1024 && bytes.toString('latin1').startsWith('version https://git-lfs.github.com/spec/');
+}
+
+function refuseLfsPointer(file: string): void {
+  const st = statSync(file, { throwIfNoEntry: false });
+  if (!st?.isFile() || st.size >= 1024 || !isLfsPointer(readFileSync(file))) return;
+  throw new Error(`${basename(file)} is only a Git LFS pointer, the file itself was not downloaded. Run "git lfs pull", or give actions/checkout "lfs: true"`);
+}
+
 export async function openSource(input: string, opts: OpenOptions = {}): Promise<Source> {
   const display = opts.display ?? 'auto';
+  if (!isUrl(input)) refuseLfsPointer(input);
   if (isUrl(input) || /\.html?$/i.test(input)) {
     const { openUrl } = await import('./url.ts');
     return openUrl(input, opts);
   }
   const st = statSync(input);
   if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
-  if (st.isFile() && st.size < 1024 && readFileSync(input, 'latin1').startsWith('version https://git-lfs.github.com/spec/')) {
-    throw new Error('this file is only a Git LFS pointer, the media itself was not downloaded. Run "git lfs pull", or give actions/checkout "lfs: true"');
-  }
   const ext = extname(input).toLowerCase();
   if (ext === '.gif') return openGif(input, display, opts);
   if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
@@ -289,6 +298,7 @@ export function isApng(buf: Uint8Array): boolean {
 }
 
 function readPng(file: string): PNG {
+  refuseLfsPointer(file);
   const buf = readFileSync(file);
   if (isApng(buf)) {
     throw new Error(

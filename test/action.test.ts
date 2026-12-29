@@ -625,15 +625,40 @@ test('the SARIF file can go into a folder that does not exist yet', async () => 
 test('media that Git LFS did not download is named as such and not screened', () => {
   const dir = join(OUT, 'action-lfs');
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  const names = ['clip.mp4', 'a.gif', 'b.gif']; // two GIFs are screened in threads
-  for (const name of names) {
-    writeFileSync(join(dir, name), `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12345\n`);
-  }
-  const r = runAction(dir, { INPUT_PATHS: names.join('\n') });
+  mkdirSync(join(dir, 'frames'), { recursive: true });
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12345\n`;
+  writeFileSync(join(dir, 'frames', '1.png'), pointer);
+  const names = ['clip.mp4', 'a.gif', 'b.gif', 'page.html']; // two GIFs are screened in threads
+  for (const name of names) writeFileSync(join(dir, name), pointer);
+  const paths = [...names, 'frames'];
+  const r = runAction(dir, { INPUT_PATHS: paths.join('\n') });
   assert.equal(r.code, 2, r.stdout + r.stderr);
-  for (const name of names) {
-    assert.match(r.stdout, new RegExp(`::error file=${name.replace('.', '\\.')},[^\\n]*Git LFS pointer[^\\n]*lfs: true`));
-    assert.match(r.summary, new RegExp(`${name.replace('.', '\\.')}.*NOT SCREENED`));
+  for (const path of paths) {
+    assert.match(r.stdout, new RegExp(`::error file=${path.replace('.', '\\.')},[^\\n]*Git LFS pointer[^\\n]*lfs: true`));
+    assert.match(r.summary, new RegExp(`${path.replace('.', '\\.')}.*NOT SCREENED`));
   }
+});
+
+test('media in Git LFS is explained when the checkout does not have the commit of the pull request', () => {
+  const dir = join(OUT, 'action-lfs-commit');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git('init', '-q');
+  git('commit', '-qm', 'base', '--allow-empty');
+  const base = git('rev-parse', 'HEAD');
+  writeFileSync(join(dir, 'clip.mp4'), `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 12345\n`);
+  git('add', 'clip.mp4');
+  git('commit', '-qm', 'clip');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', base);
+  const event = join(dir, 'event.json');
+  writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }));
+  const r = runAction(dir, { GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: event, INPUT_PATHS: '' });
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error file=clip\.mp4,[^\n]*is in Git LFS[^\n]*fetch-depth: 2[^\n]*pull_request_target/);
 });
