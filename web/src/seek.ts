@@ -14,6 +14,8 @@ const MAX_FAILED = 5;
 const SLACK = 3e-6;
 /** Frames this close together cannot be told apart. */
 const SAME = 1e-5;
+/** Smallest first step when looking for a picture after a seek. */
+const MIN_STEP = 1e-4;
 
 /** Seeks to a time in seconds. Returns the time of the frame then shown, or null when the browser does not say. */
 export type Seek = (time: number) => Promise<number | null>;
@@ -28,6 +30,8 @@ export class FrameReader {
   named = true;
   /** First picture beyond the window, only when the browser and the file agree after begin(). */
   lateStart: number | null = null;
+  /** End to use for even sampling when a saved stream seeks from zero but names pictures on the file clock. */
+  sampleEnd: number | null = null;
   /** Frames not yet confirmed when a browser that had named frames stopped doing so, or 0. */
   unchecked = 0;
   private failed = 0;
@@ -97,7 +101,7 @@ export class FrameReader {
    * frame shown. False when frames cannot be found by their times: the file starts late or is trimmed, and the browser
    * does not say what it makes of that. `initialTime` is the browser position before any seeks.
    */
-  async begin(initialTime = 0): Promise<boolean> {
+  async begin(initialTime = 0, position?: () => number): Promise<boolean> {
     const { at, from, to } = this.frames;
     const time = await this.seek(0);
     if (time !== null && Math.abs(time - at[from]) > SLACK && Math.abs(time) <= SLACK) this.zero = -at[from];
@@ -108,10 +112,29 @@ export class FrameReader {
     // starts in the first half. A seek can be done before its picture is up, so one answer is not enough.
     const pastEnd = this.whole ? start > this.end + SLACK : start >= this.end;
     const telling = to > 1 && at[1] - at[0] < this.end / 2;
-    if (from === 0 && first === 0 && telling && pastEnd && initialTime >= this.end && Math.abs(initialTime - start) <= SLACK) {
-      for (const part of [1, 0.75, 1]) if (this.name(await this.seek(this.end * part)) !== first) return false;
-      this.lateStart = start;
-      return true;
+    if (from === 0 && pastEnd && initialTime >= this.end && Math.abs(initialTime - start) <= SLACK) {
+      // Even without frame timestamps a player can clamp its position to the first picture on every seek.
+      const atStart = () => position !== undefined && Math.abs(position() - start) <= SLACK;
+      let clamped = (first === 0 || time === null) && atStart();
+      let same = first === 0 && telling;
+      if (clamped || same) {
+        for (const part of [1, 0.75, 1]) {
+          const stamp = await this.seek(this.end * part);
+          const shown = stamp === null ? -1 : this.name(stamp);
+          clamped &&= atStart() && (stamp === null || shown === 0);
+          same &&= shown === 0;
+          if (clamped || same) continue;
+          // WebKit can instead seek from zero and repeat a later picture for the rest of the window. Keep the
+          // samples from zero if the end of the recorded span and two distant seeks all give that same picture.
+          const span = (this.frames.end ?? Infinity) - start;
+          if (first === 0 && shown > 0 && span > 0 && span < this.end * 0.75 && at[shown] >= start + span / 2
+            && this.name(await this.seek(span)) === shown && this.name(await this.seek(this.end * 0.75)) === shown
+            && this.name(await this.seek(this.end)) === shown) this.sampleEnd = span;
+          return false;
+        }
+        this.lateStart = start;
+        return true;
+      }
     }
     if (this.named && to - from > 1) {
       // WebKit names the first frame by the clock of the file, but seeks on one that starts with that frame.
@@ -172,7 +195,9 @@ export class FrameReader {
       // A browser that gives every frame the same time does not name them.
       if (this.seen.size < 2) this.named = false;
     }
-    this.fail();
+    // A hold shorter than the first search step can be jumped over even when the browser still reports trustworthy
+    // times. Count the missing picture, but do not let a burst of such holds turn off checks on later pictures.
+    if (frame + 1 === this.frames.at.length || this.start(frame + 1) - this.start(frame) >= MIN_STEP) this.fail();
     if (!this.named) {
       this.read.add(frame);
       await this.seek(target);
@@ -187,7 +212,7 @@ export class FrameReader {
     let lo = frame ? Math.min(target, this.start(frame - 1)) : 0;
     let hi = Infinity;
     const half = Math.max(0, this.middle(frame) - start);
-    let step = Math.max(1e-4, half / 2);
+    let step = Math.max(MIN_STEP, half / 2);
     // Frames can be reached from a stretch about as long as the time since the frame before.
     const enough = Math.max(SLACK, Math.min(half, frame ? start - this.start(frame - 1) : Infinity) / 8);
     while (shown !== frame) {

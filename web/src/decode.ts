@@ -43,7 +43,7 @@ function sample(pixels: Uint8ClampedArray): { dots: Uint8ClampedArray; score: nu
 /** On any doubt the caller discards this analysis and starts a new one by seeking. Where a browser counts the time from
  *  can depend on earlier seeks, so `video` stays as it is and all pictures are compared with a second element. */
 export async function decodeVideo(blob: Blob, video: HTMLVideoElement, samples: Samples, frames: FrameTimes,
-  ctx: OffscreenCanvasRenderingContext2D, worker: Worker, start: Extract<ToWorker, { type: 'start' }>, signal: AbortSignal,
+  ctx: OffscreenCanvasRenderingContext2D, worker: Worker, start: () => void, signal: AbortSignal,
   limit: number, waitFor: (event: 'loadeddata' | 'seeked', video: HTMLVideoElement) => Promise<void>): Promise<boolean> {
   const { config, list, turns } = samples;
   const { at, from } = frames;
@@ -120,7 +120,7 @@ export async function decodeVideo(blob: Blob, video: HTMLVideoElement, samples: 
         if (!sent) {
           // The second element still has its first picture.
           if (differ(pixels, onScreen())) return fail();
-          worker.postMessage(start);
+          start();
         }
         const part = Math.floor(((i - from) * PARTS) / (to - from));
         const dots = sample(pixels);

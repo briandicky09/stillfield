@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
 import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
 
-async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; verdict: string; tried: boolean }> {
+async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; verdict: string; tried: boolean; title: string }> {
   const page = await browser.newPage();
   await page.addInitScript(`(() => {
     window.__read = [];
@@ -42,9 +42,10 @@ async function read(file: string, init = ''): Promise<{ numbers: number[]; times
   const reasons = (await page.textContent('#reasons')) ?? '';
   const notes = (await page.textContent('#media-line')) ?? '';
   const verdict = (await page.textContent('#verdict')) ?? '';
+  const title = (await page.textContent('#busy-title')) ?? '';
   const tried = await page.evaluate(() => !!(window as unknown as { tried?: boolean }).tried);
   await page.close();
-  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, verdict, tried };
+  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, verdict, tried, title };
 }
 
 const holds = [50, 80, 50, 20, 40, 150, 30, 90];
@@ -119,6 +120,23 @@ for (const [label, pts, clock, output, time] of HARD) {
     else assert.doesNotMatch(r.reasons, /not read|its frame rate/);
   });
 }
+
+test('a burst of one-tick holds cannot give an earlier picture the time of a later one when seeking', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-ticks-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pts = 'floor(N/10)*9000+gt(mod(N,10),0)*(2999+mod(N,10))';
+  const file = writeNumberedClip(join(root, 'ticks.mp4'), 120, pts, 90000, plain(90000));
+  const r = await read(file, 'window.VideoDecoder = undefined;');
+  assert.match(r.notes, /seeking/);
+  assert.ok(r.numbers.length >= 12);
+  r.numbers.forEach((n, i) => {
+    const tick = Math.floor(n / 10) * 9000 + (n % 10 ? 2999 + n % 10 : 0);
+    assert.equal(Math.round(r.times[i] * 90000), tick, `picture ${n} at ${r.times[i]}`);
+    assert.ok(!i || n > r.numbers[i - 1]);
+  });
+  const missed = 120 - r.numbers.length;
+  if (missed) assert.match(r.reasons, new RegExp(`${missed} of the video's 120 frames were not read`));
+});
 
 const vp8 = ['-c:v', 'libvpx', '-b:v', '400k', '-deadline', 'realtime', '-cpu-used', '8', '-auto-alt-ref', '0', '-pix_fmt', 'yuv420p'];
 for (const [label, codec] of [['VP8', vp8], ['VP9', vp9]] as const) {
@@ -452,6 +470,9 @@ for (const [label, fault] of [
     const file = writeNumberedClip(join(root, 'steady.mp4'), 60, 'N*40', 1000, [...plain(1000), '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=40']);
     const r = await read(file, `window.VideoDecoder = class extends VideoDecoder { ${fault} };`);
     assert.ok(r.tried);
+    const restarted = label === 'decoder error' || label === 'missing last frame';
+    assert.equal(r.title, restarted ? 'Screening again from the start' : 'Screening');
+    assert.equal(r.notes.includes('started over with the video player'), restarted);
     assert.match(r.notes, /seeking/);
     assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
     assert.match(r.notes, /60 frames/);
