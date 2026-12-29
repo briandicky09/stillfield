@@ -469,3 +469,30 @@ test('WebCodecs stops before the frame at 300 seconds and reports the limit', as
   assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
   assert.deepEqual(r.times, r.numbers.map((i) => i * 5));
 });
+
+test('nearby MP4 samples share bounded reads while the decoder still gets each picture', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-reads-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'steady.mp4'), 90, 'N*40', 1000, h264(1000));
+  const r = await read(file, `
+    const read = Blob.prototype.arrayBuffer;
+    let count = 0;
+    window.VideoDecoder = class extends VideoDecoder {
+      configure(config) {
+        Blob.prototype.arrayBuffer = function () {
+          if (this.size > 1 << 20) throw new Error('oversize read');
+          count++;
+          return read.call(this);
+        };
+        super.configure(config);
+      }
+      flush() {
+        window.tried = count > 1 && count < 10;
+        return super.flush();
+      }
+    };
+  `);
+  assert.match(r.notes, /WebCodecs/);
+  assert.deepEqual(r.numbers, Array.from({ length: 90 }, (_, i) => i));
+  assert.ok(r.tried, 'should read several samples at once');
+});

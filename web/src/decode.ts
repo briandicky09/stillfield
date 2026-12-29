@@ -4,6 +4,7 @@ import type { Samples } from './samples.ts';
 import type { FromWorker, ToWorker } from './protocol.ts';
 
 const MAX_SAMPLE = 16 << 20;
+const READ_AHEAD = 1 << 20;
 
 /** Join each byte range to its time on the movie clock, including pictures before a cut. */
 function timestamps({ list }: Samples, { at }: FrameTimes, size: number): Float64Array | null {
@@ -114,6 +115,7 @@ export async function decodeVideo(blob: Blob, video: HTMLVideoElement, samples: 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     decoder.configure(config);
+    let block = new Uint8Array(), base = 0;
     for (let i = 0; i < count; i++) {
       // The worker reports every 15 pictures. Bound both its backlog and the decoder's reorder buffer.
       while (!failed && !signal.aborted && (decoder.decodeQueueSize >= 6 || sent - analyzed >= 15 || i - received >= 32)) {
@@ -122,8 +124,20 @@ export async function decodeVideo(blob: Blob, video: HTMLVideoElement, samples: 
       }
       if (failed || signal.aborted) return false;
       const { offset, size, key } = list[i];
-      const data = await blob.slice(offset, offset + size).arrayBuffer();
-      if (failed || signal.aborted || data.byteLength !== size) return false;
+      // One file read for nearby samples, even with interleaved audio or fragment headers.
+      // A single large sample still gets its own read. Never read beyond the last needed chunk.
+      if (offset < base || offset + size > base + block.length) {
+        let end = offset + size;
+        for (let j = i + 1; j < count && j < i + 32; j++) {
+          const next = list[j];
+          if (next.offset < end || next.offset + next.size - offset > READ_AHEAD) break;
+          end = next.offset + next.size;
+        }
+        base = offset;
+        block = new Uint8Array(await blob.slice(base, end).arrayBuffer());
+        if (failed || signal.aborted || block.length !== end - base) return false;
+      }
+      const data = block.subarray(offset - base, offset - base + size);
       decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: stamps[i], data }));
     }
     timer = setTimeout(close, 10000);
