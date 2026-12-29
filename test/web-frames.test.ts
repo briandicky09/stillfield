@@ -305,7 +305,7 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const start = ['-output_ts_offset', '1'];
   // What Safari does, made in Chromium: no picture and no frame until the first one starts. Chromium moves a seek
   // before that to the first picture, so the time that was asked for is kept beside it.
-  const safari = (from: number) => `${settled(0.126, [0, 0.1, 1])}
+  const safari = (from: number) => `${settled(0.126)}
     const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     const asked = new WeakMap();
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
