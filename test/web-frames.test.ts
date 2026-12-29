@@ -282,7 +282,7 @@ test('nothing on screen before the first picture is no fault of the browser', as
   const calm = late('late-calm.mp4', '100', [...plain(1000), ...start]);
   const seen = await dropFile(fails, undefined, safari(1));
   assert.deepEqual(seen.errors, []);
-  assert.equal(seen.verdict, 'Fail');
+  assert.equal(seen.verdict, 'Fail', seen.reasons);
   assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
   // A gap that goes on after the first picture should be there, or that never ends, is a fault.
   for (const from of [1.6, 9]) assert.match((await dropFile(fails, undefined, safari(from))).errors.join(' '), /did not show/, `until ${from} s`);
