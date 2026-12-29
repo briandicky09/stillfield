@@ -355,6 +355,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         let sent = 0;
         // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
         let unseen = false;
+        // Safari shows nothing before the first picture, when that one starts later than the video. There is no picture
+        // to read then. When the file gives its times, that ends with its first picture.
+        let gap = false;
+        const firstAt = rate?.frames ? rate.frames.at[rate.frames.from] : Infinity;
         const check = new OffscreenCanvas(16, 16).getContext('2d', { willReadFrequently: true })!;
         const paints = (source: HTMLVideoElement | VideoFrame) => {
           check.clearRect(0, 0, 16, 16);
@@ -375,6 +379,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let found = false;
           let right = false;
           let blank = false;
+          let nothing = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -398,6 +403,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             blank = source === v && !paints(v);
             if (blank) {
               frame ??= shownFrame(v);
+              nothing = frame === null && typeof VideoFrame !== 'undefined';
               // A frame that is see-through itself draws nothing either, and then nothing is lost.
               if (fits()) {
                 source = frame!;
@@ -413,6 +419,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             frame?.close();
             right = !found || reader!.drawn(time);
           }
+          if (blank && nothing && !sent && target < firstAt) {
+            gap = true;
+            continue;
+          }
           // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           unseen ||= blank;
@@ -420,7 +430,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
-        if (unseen) {
+        if (unseen || (gap && !sent)) {
           w.terminate();
           throw new Error('This browser did not show the video frames. Try another browser or screen the file with the Stillfield command line.');
         }

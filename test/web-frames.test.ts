@@ -251,3 +251,39 @@ test('a video that paints nothing after seeking is read from its frames even wit
   assert.deepEqual(through.errors, []);
   assert.equal(through.verdict, 'Pass');
 });
+
+test('nothing on screen before the first picture is no fault of the browser', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-gap-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const late = (name: string, blink: string, extra: string[]) => {
+    const file = join(root, name);
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=black:s=160x120:r=8,geq=lum=${blink}:cb=128:cr=128`, '-t', '2', ...extra, file], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return file;
+  };
+  const flash = 'if(mod(N\\,2)\\,235\\,16)';
+  const start = ['-output_ts_offset', '1'];
+  // Safari: no picture and no frame until the first one starts.
+  const safari = (from: number) => `
+    const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
+    const draw = ctx.drawImage;
+    ctx.drawImage = function (source, ...args) {
+      if (!(source instanceof HTMLVideoElement) || source.currentTime >= ${from}) draw.call(this, source, ...args);
+    };
+    const Frame = window.VideoFrame;
+    window.VideoFrame = function (source, ...args) {
+      if (source instanceof HTMLVideoElement && source.currentTime < ${from}) throw new DOMException('no frame', 'InvalidStateError');
+      const frame = new Frame(source, ...args);
+      Object.defineProperty(frame, 'timestamp', { value: 0 });
+      return frame;
+    };
+  `;
+  const fails = late('late-flash.mp4', flash, [...plain(1000), ...start]);
+  const calm = late('late-calm.mp4', '100', [...plain(1000), ...start]);
+  const seen = await dropFile(fails, undefined, safari(1));
+  assert.deepEqual(seen.errors, []);
+  assert.equal(seen.verdict, 'Fail');
+  assert.deepEqual((await dropFile(calm, undefined, safari(1))).errors, []);
+  // A gap that goes on after the first picture should be there, or that never ends, is a fault.
+  for (const from of [1.6, 9]) assert.match((await dropFile(fails, undefined, safari(from))).errors.join(' '), /did not show/, `until ${from} s`);
+});
