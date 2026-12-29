@@ -1,6 +1,7 @@
 // Analysis worker: screens frames, runs the reduced flash filter on the same frames and screens its output,
 // keeps small still frames and per cell flash counts at the worst moments. Nothing leaves the browser.
-import { FlashAnalyzer, ReducedFlashFilter, CLIPS, generateClip } from '../../src/core/index.ts';
+import { FlashAnalyzer, CLIPS, generateClip } from '../../src/core/index.ts';
+import { FilterWithAnalyzer } from '../../src/core/fix.ts';
 import type { AreaRule, Reason, Report } from '../../src/core/index.ts';
 import type { FieldSnapshot, Still, ToWorker, FromWorker } from './protocol.ts';
 
@@ -14,7 +15,7 @@ let job: Job | null = null;
 class Job {
   before: FlashAnalyzer;
   after: FlashAnalyzer;
-  filter: ReducedFlashFilter;
+  filter: FilterWithAnalyzer;
   w: number;
   h: number;
   format: 'rgb' | 'rgba';
@@ -50,7 +51,7 @@ class Job {
     this.before = new FlashAnalyzer(base);
     this.after = new FlashAnalyzer(base);
     this.addReasons(m.reasons);
-    this.filter = new ReducedFlashFilter({ ...base, format: m.format });
+    this.filter = new FilterWithAnalyzer({ ...base, format: m.format }, this.before);
     this.limit = this.before.areaLimit;
   }
 
@@ -145,7 +146,7 @@ class Job {
   }
 
   push(data: Uint8Array | Uint8ClampedArray, t: number): void {
-    this.before.push(data, t);
+    // The filter pushes the input to this.before and uses its per-cell counts.
     const fixed = this.filter.process(data as Uint8Array, t);
     this.after.push(fixed, t);
     this.snapshot(t);

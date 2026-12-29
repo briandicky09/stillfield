@@ -124,7 +124,7 @@ videos.
 ### Web page
 
 Use it at [aariv.xyz/stillfield](https://aariv.xyz/stillfield/), or run `npm run build:web` and serve `web/` from any
-static host. Drop a video or GIF, or paste a media URL; it is decoded by seeking frame by frame and screened in a Web
+static host. Drop a video or GIF, or paste a media URL. The browser decodes it locally and screens it in a Web
 Worker. Synthetic test clips are built in. A browser page cannot record other websites, so page URLs are pointed to
 the command line.
 
@@ -205,13 +205,16 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   the HTML play outside its clock or out of its reach; the report names them as a warning (screen those files
   directly). It checks up to 200 images and names the rest. It reads local images only for a local page and only
   from the folder of the page given. Page sampling can read half a flash high or low.
-- The web page reads the time of every frame from the MP4 or WebM file and seeks to each one, up to 300 s and 20,000
-  frames. In Chrome and other Chromium browsers it checks which frame each seek showed and warns with the number of
-  frames that were not read or could not be checked. When frames are hard to reach, this can take
-  two to three times as many seeks. Firefox and WebKit do not say which frame they show; there it warns when the frame
-  rate is unknown or, at its fastest, above 60 fps or above the typical rate. It samples at an even rate, up to 60 fps, when the
-  file does not list its frames, when it has too many, or when you choose a rate. A longer video gets a warning too.
-  The command line reads every frame with its own timestamps.
+- The web page screens up to 300 s. On Auto it can use WebCodecs to decode MP4 and WebM at each frame's own time. It
+  checks the first picture and up to eight later ones against the browser's video player, and the time and number of
+  all decoded frames. If a check fails, the file or browser says it is HDR, the decoder reports a change of its colours, or the
+  file or browser does not support this, the page starts over by seeking to each frame, up to 20,000 frames. In Chrome
+  and other Chromium browsers it checks which frame each seek showed and warns with the number of frames that were not
+  read or could not be checked. When frames are hard to reach, this can take two to three times as many seeks. Firefox
+  and WebKit do not say which frame they show; there it warns when the frame rate is unknown or, at its fastest, above
+  60 fps or above the typical rate. It samples at an even rate, up to 60 fps, when the file does not list its frames,
+  when it has too many, or when you choose a rate. A longer video gets a warning too. The command line reads every
+  frame with its own timestamps.
 - Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.
 - A GIF or image smaller than the area limit cannot fail at its own size; the report warns when it flashes fast
   over enough of the frame to fail if shown full screen, and asks for a screen at the size it is shown.

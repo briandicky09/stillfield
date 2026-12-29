@@ -36,7 +36,7 @@ export type ToWorker =
       fps: number;
       areaRule: string;
       media: Partial<MediaInfo>;
-      /** True when the page samples the media by seeking (video); false when the frames are the media's own (GIF). */
+      /** True for sampling, false when every picture was screened at its own time. */
       sampled?: boolean;
       /** Warnings found before screening (length cap, damaged GIF). */
       reasons?: Reason[];

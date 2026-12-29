@@ -24,6 +24,7 @@ test('the Before and After canvases have an accessible name', async () => {
 
 test('a seek that never finishes stops screening with an error', async () => {
   const result = await dropFile(await writeClip('fail-full-4hz', '.mp4'), undefined, `
+    window.VideoDecoder = undefined;
     const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set() {} });
   `, 20000);

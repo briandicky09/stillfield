@@ -16,7 +16,7 @@ test('every test file is in exactly one part, whatever the order they are listed
 });
 
 test('a part that cannot be right is refused, never a green run of nothing', () => {
-  for (const arg of ['', '0/6', '7/6', '2', 'a/b', '39/40']) {
+  for (const arg of ['', '0/6', '7/6', '2', 'a/b', `${files.length + 1}/${files.length + 1}`]) {
     const r = spawnSync(process.execPath, [join(import.meta.dirname, 'run-shard.ts'), arg], { encoding: 'utf8' });
     assert.equal(r.status, 2, `"${arg}": ${r.stdout}${r.stderr}`);
   }
