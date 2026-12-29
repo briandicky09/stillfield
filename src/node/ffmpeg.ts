@@ -15,8 +15,16 @@ export function hasTool(name: 'ffmpeg' | 'ffprobe'): boolean {
   return r.status === 0;
 }
 
+/** The tools that answered, by path. Asking starts a program, and one video needs them several times. */
+const found = new Set<string>();
+
+function toolReady(name: 'ffmpeg' | 'ffprobe'): boolean {
+  if (!found.has(bin(name)) && hasTool(name)) found.add(bin(name));
+  return found.has(bin(name));
+}
+
 export function requireFfmpeg(): void {
-  if (!hasTool('ffmpeg') || !hasTool('ffprobe')) {
+  if (!toolReady('ffmpeg') || !toolReady('ffprobe')) {
     throw new ToolMissingError(
       'ffmpeg and ffprobe are needed to read video and for --fix (ffmpeg 4.4 or newer). Install ffmpeg (https://ffmpeg.org/download.html, or ' +
         '`brew install ffmpeg`, `apt install ffmpeg`, `winget install ffmpeg`), or set FFMPEG_PATH and FFPROBE_PATH. ' +
@@ -229,13 +237,14 @@ function inputMatrix(info: Probe, hdr: boolean): string {
 
 /**
  * Decodes a video to 8 bit sRGB frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
- * Frames keep their own timing (variable frame rate is preserved).
+ * Frames keep their own timing (variable frame rate is preserved). With `reuse` one buffer is rewritten for every
+ * frame, so the caller must not keep it.
  */
 export async function* decodeVideo(
   file: string,
   width: number,
   height: number,
-  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number] },
+  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number]; reuse?: boolean },
 ): AsyncGenerator<DecodedFrame> {
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
@@ -251,7 +260,7 @@ export async function* decodeVideo(
   args.push('-i', file);
   args.push(
     '-map', `0:${info.streamIndex}`,
-    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo`,
+    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo=checksum=0`,
     ...passthroughArgs(),
     '-f', 'rawvideo', '-pix_fmt', format, 'pipe:1',
   );
@@ -284,7 +293,7 @@ export async function* decodeVideo(
     }
   });
   const exit = new Promise<number>((res) => p.on('close', (code) => res(code ?? 1)));
-  let pending: Buffer[] = [];
+  let frame: Uint8Array | null = null;
   let have = 0;
   let index = 0;
   let firstPts: number | null = null;
@@ -294,11 +303,16 @@ export async function* decodeVideo(
     return times[i];
   };
   for await (const chunk of p.stdout as AsyncIterable<Buffer>) {
-    pending.push(chunk);
-    have += chunk.length;
-    while (have >= frameBytes) {
-      const all = Buffer.concat(pending);
-      let data: Uint8Array = new Uint8Array(all.buffer, all.byteOffset, frameBytes).slice();
+    for (let at = 0; at < chunk.length;) {
+      frame ??= new Uint8Array(frameBytes);
+      const part = chunk.subarray(at, at + frameBytes - have);
+      frame.set(part, have);
+      at += part.length;
+      have += part.length;
+      if (have < frameBytes) break;
+      let data: Uint8Array = frame;
+      if (!opts.reuse) frame = null;
+      have = 0;
       let steps: Float32Array | undefined;
       if (toSrgb) ({ rgb: data, steps } = toSrgb(new Uint16Array(data.buffer), channels));
       if (info.alpha) {
@@ -306,9 +320,6 @@ export async function* decodeVideo(
         data = flat.rgb;
         if (flat.transparent) status.transparent = true;
       }
-      const rest = all.subarray(frameBytes);
-      pending = rest.length ? [rest] : [];
-      have = rest.length;
       let t = await waitTime(index);
       if (t === undefined || !Number.isFinite(t)) t = lastPts === null ? 0 : lastPts + 1 / fps;
       lastPts = t;

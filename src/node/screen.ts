@@ -61,7 +61,7 @@ async function screenSingleWithTiming(
   input: string,
   opts: ScreenOptions,
 ): Promise<{ report: Report; variableTiming: boolean; transparent: boolean }> {
-  const src = await openSource(input, { ...opts, reuseGifFrames: true });
+  const src = await openSource(input, { ...opts, reuseGifFrames: true, reuseVideoFrames: true });
   const a = new FlashAnalyzer({
     width: src.width,
     height: src.height,

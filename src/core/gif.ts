@@ -155,6 +155,9 @@ export class GifDecoder {
     // never share decode state. A workspace is only shared by callers that already know the passes do not overlap.
     const canvas = opts.workspace?.canvas ?? new Uint8Array(width * height * 4);
     canvas.fill(0); // transparent black at the start of every pass
+    // whole pixels at a time; canvas and output both start at the beginning of a buffer of their own
+    const pixels = new Uint32Array(canvas.buffer);
+    const backdrop = new Uint32Array(new Uint8Array([Math.round(bg0), Math.round(bg1), Math.round(bg2), 255]).buffer)[0];
     const scratch = opts.workspace?.scratch ?? {
       prefix: new Uint16Array(4096),
       suffix: new Uint8Array(4096),
@@ -176,14 +179,15 @@ export class GifDecoder {
       if (!drawImage(this.data, info, canvas, width, height, scratch)) state.damagedFrames++;
       // flatten onto the background
       const out = reused ?? new Uint8Array(width * height * 4);
-      for (let p = 0; p < canvas.length; p += 4) {
-        const a = canvas[p + 3] / 255;
-        if (a < 1) state.transparent = true;
-        out[p] = Math.round(canvas[p] * a + bg0 * (1 - a));
-        out[p + 1] = Math.round(canvas[p + 1] * a + bg1 * (1 - a));
-        out[p + 2] = Math.round(canvas[p + 2] * a + bg2 * (1 - a));
-        out[p + 3] = 255;
+      const shown = new Uint32Array(out.buffer);
+      let clear = 0;
+      for (let p = 0; p < pixels.length; p++) {
+        // drawn pixels are opaque, and the others are all zero
+        const pixel = pixels[p];
+        if (pixel === 0) clear = 1;
+        shown[p] = pixel === 0 ? backdrop : pixel;
       }
+      if (clear) state.transparent = true;
       yield out;
       if (info.disposal === 2) {
         for (let y = info.y; y < info.y + info.height && y < height; y++) {
