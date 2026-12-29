@@ -2,7 +2,7 @@
 // that reach the worker. Nothing is shown on a screen.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
@@ -67,6 +67,23 @@ for (const [label, name, frames, pts, clock, output, time] of CLIPS) {
     r.times.forEach((at, i) => assert.ok(Math.abs(at - time(i)) < 5e-6, `frame ${i} at ${at}, not ${time(i)}`));
     assert.doesNotMatch(r.reasons, /not read|its frame rate|frame rate could not/);
     assert.match(r.notes, /seeking to each frame at its own time/);
+  });
+}
+
+for (const [name, output] of [['cut.webm', vp9], ['cut.mkv', plain(1000)]] as const) {
+  test(`every frame that a cut file still has is read, and its length ends there: ${name}`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = writeNumberedClip(join(root, name), 75, 'N*40', 1000, [...output]);
+    const data = readFileSync(file);
+    writeFileSync(file, data.subarray(0, Math.floor(data.length * 0.6)));
+    const r = await read(file);
+    const n = r.numbers.length;
+    assert.ok(n > 10 && n < 75, `${n} frames`);
+    assert.deepEqual(r.numbers, Array.from({ length: n }, (_, i) => i));
+    assert.match(r.reasons, /cut short/);
+    assert.match(r.notes, /seeking to each frame at its own time/);
+    assert.match(r.notes, new RegExp(`${(n * 0.04).toFixed(2)} s  ·  ${n} frames`));
   });
 }
 
