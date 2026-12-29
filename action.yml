@@ -47,7 +47,7 @@ runs:
             get="$apt update -qq && $apt install -y -qq ffmpeg"
             # GitHub's machines mostly use a list of servers, the nearest one first. When that one hangs, leave it out.
             list=/etc/apt/apt-mirrors.txt
-            order=$(awk -F '\t' '{ print NF == 2 && $1 ~ /^http[^ ]*$/ && $2 ~ /^priority:[0-9]$/ ? substr($2, 10) : "other" }' "$list" 2>/dev/null | tr '\n' ' ') || true
+            order=$(awk -F '\t' '{ if (NF == 2 && $1 ~ /^http[^ ]*$/ && $2 ~ /^priority:[0-9]$/) print substr($2, 10); else print "other" }' "$list" 2>/dev/null | tr '\n' ' ') || true
             if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [[ $order =~ ^1\ 2\ ([3-9]\ )*$ ]] &&
               apt-get indextargets --format '$(REPO_URI)' | grep -Fx "mirror+file:$list/" >/dev/null; then
               sudo timeout -k 5 240 sh -c "$get" || {
