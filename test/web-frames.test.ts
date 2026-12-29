@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
 import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
 
-async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; tried: boolean }> {
+async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; verdict: string; tried: boolean }> {
   const page = await browser.newPage();
   await page.addInitScript(`(() => {
     window.__read = [];
@@ -41,9 +41,10 @@ async function read(file: string, init = ''): Promise<{ numbers: number[]; times
   const all = await page.evaluate(() => (window as unknown as { __read: [number, number][] }).__read);
   const reasons = (await page.textContent('#reasons')) ?? '';
   const notes = (await page.textContent('#media-line')) ?? '';
+  const verdict = (await page.textContent('#verdict')) ?? '';
   const tried = await page.evaluate(() => !!(window as unknown as { tried?: boolean }).tried);
   await page.close();
-  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, tried };
+  return { numbers: all.map((x) => x[0]), times: all.map((x) => x[1]), reasons, notes, verdict, tried };
 }
 
 const holds = [50, 80, 50, 20, 40, 150, 30, 90];
@@ -56,7 +57,7 @@ const plain = (clock: number) => [...h264(clock), '-bf', '0'];
 
 const CLIPS: [string, string, number, string, number, string[], (i: number) => number][] = [
   ['23.976 fps with B frames', 'film.mp4', 72, 'N*1001', 24000, h264(24000), (i) => (i * 1001) / 24000],
-  ['60 fps on a clock of 1 ms', 'sixty.mp4', 180, 'round(N*1000/60)', 1000, h264(1000), (i) => Math.round((i * 1000) / 60) / 1000],
+  ['60 fps on a clock of 1 ms', 'sixty.mp4', 180, 'round(N*1000/60)', 1000, [...h264(1000), '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=17'], (i) => Math.round((i * 1000) / 60) / 1000],
   ['a short fast stretch in 60 fps', 'burst.mp4', 367, 'N*10-min(67,max(0,N-150))', 600, h264(600), (i) => (i * 10 - Math.min(67, Math.max(0, i - 150))) / 600],
   ['240 fps', 'fast.mp4', 240, 'N*375', 90000, h264(90000), (i) => i / 240],
   ['holds from 20 to 150 ms in MP4', 'varied.mp4', 48, varied, 1000, plain(1000), (i) => startOf(i) / 1000],
@@ -473,7 +474,7 @@ test('WebCodecs stops before the frame at 300 seconds and reports the limit', as
 test('nearby MP4 samples share bounded reads while the decoder still gets each picture', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-reads-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const file = writeNumberedClip(join(root, 'steady.mp4'), 90, 'N*40', 1000, h264(1000));
+  const file = writeNumberedClip(join(root, 'steady.mp4'), 90, 'N*40', 1000, [...h264(1000), '-bsf:v', 'setts=pts=PTS:dts=DTS:duration=40']);
   const r = await read(file, `
     const read = Blob.prototype.arrayBuffer;
     let count = 0;
@@ -517,4 +518,25 @@ test('fragmented MP4 with sound first can locate video relative to the end of th
   const rate = await detectFrameRate(await openAsBlob(file), true);
   assert.deepEqual(rate?.samples?.list.map((s) => [s.offset, s.size]),
     JSON.parse(probe.stdout).packets.map((p: { pos: string; size: string }) => [+p.pos, +p.size]));
+});
+
+test('a picture starting exactly at the end of the movie edit is read without a warning', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-end-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'end.mp4'), 48, 'N*500', 1000, h264(1000));
+  // Some versions of ffmpeg leave the final packet at 23.5 s with the edit ending there too.
+  // Keep that exact edit even on versions that give the last picture a hold.
+  const bytes = readFileSync(file);
+  for (const [box, field] of [['mvhd', 20], ['tkhd', 24], ['elst', 12]] as const) {
+    const p = bytes.indexOf(box);
+    assert.ok(p > 0 && bytes[p + 4] === 0);
+    bytes.writeUInt32BE(23500, p + field);
+  }
+  writeFileSync(file, bytes);
+  const r = await read(file);
+  assert.deepEqual(r.numbers, Array.from({ length: 48 }, (_, i) => i));
+  assert.match(r.notes, /48 frames/);
+  assert.equal(r.verdict, 'Pass');
+  assert.doesNotMatch(r.reasons, /not read|could not be checked/);
+  assert.match(r.notes, /WebCodecs/);
 });
