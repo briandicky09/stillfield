@@ -289,11 +289,11 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   times). On Auto, when the browser supports the codec, it can send the encoded samples in file order to WebCodecs for
   MP4 (H.264, HEVC, VP9 or AV1) and WebM (VP8, VP9 or AV1). It checks the first shown picture against a second video
   element and the time of every output against the file. When all are decoded it seeks that element to one more
-  picture in each eighth of the video, the one with the most colour and middle grey, because a black picture looks the
-  same in any colour conversion. Chromium cannot reach every picture: a part where it names another one is left out,
-  but at least one picture with much colour or grey must match. Only pictures in the edit are screened. An error,
+  picture in each eighth of the video, the one with the most colour and middle grey, because a black picture can look
+  the same in two colour conversions. Chromium cannot reach every picture: a part where it names another one is left
+  out, but at least one of the most telling pictures of this video must match. Only pictures in the edit are screened. An error,
   another picture in the element, HDR (PQ or HLG) that the container or the browser names, a change in picture size or
-  colour description, or a missing, extra or out of order frame discards that analysis.
+  colour description that the decoder reports, or a missing, extra or out of order frame discards that analysis.
   When this path is unavailable or fails, the page starts from the beginning and seeks to the middle
   of each frame's own hold, for up to 20,000 frames. The analyzer gets each picture at its own time. A browser can show
   the frame before the one asked for, above all when the frame rate varies. Chromium names the frame on screen

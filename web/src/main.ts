@@ -215,11 +215,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       cleanup();
       reject(new Error('This browser cannot decode this video. Try an MP4 (H.264) or WebM file, or use the command line, which reads anything ffmpeg reads.'));
     };
-    // Browsers can hold back the first picture while the tab is hidden, so that time does not count.
+    // Browsers can hold back the first picture while the tab is hidden, so that time does not count. The second player
+    // of the exact reader does not wait for it: seeking goes on with the player that has loaded.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const startLimit = () => {
       clearTimeout(timer);
-      if (event === 'loadeddata' && document.hidden) return;
+      if (event === 'loadeddata' && document.hidden && video === v) return;
       timer = setTimeout(() => {
         cleanup();
         reject(new Error('Reading a video frame timed out. Try screening the file with the command line.'));

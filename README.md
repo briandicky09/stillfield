@@ -207,7 +207,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   from the folder of the page given. Page sampling can read half a flash high or low.
 - The web page screens up to 300 s. On Auto it can use WebCodecs to decode MP4 and WebM at each frame's own time. It
   checks the first picture and up to eight later ones against the browser's video player, and the time and number of
-  all decoded frames. If a check fails, the file or browser says it is HDR, its colours change in the middle, or the
+  all decoded frames. If a check fails, the file or browser says it is HDR, the decoder reports a change of its colours, or the
   file or browser does not support this, the page starts over by seeking to each frame, up to 20,000 frames. In Chrome
   and other Chromium browsers it checks which frame each seek showed and warns with the number of frames that were not
   read or could not be checked. When frames are hard to reach, this can take two to three times as many seeks. Firefox
