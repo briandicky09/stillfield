@@ -394,6 +394,28 @@ function readTrun(b: Uint8Array, box: Box): TrunData | null {
   return out;
 }
 
+/** With no base-data-offset or default-base-is-moof, the next track starts relative
+ * to the end of this one. Only follow runs with known sizes in forward order. */
+function trackDataEnd(b: Uint8Array, children: Box[], base: number, defaultSize: number): number | undefined {
+  let end: number | undefined;
+  for (const box of children) {
+    if (box.type !== 'trun') continue;
+    const run = readTrun(b, box);
+    if (!run || !run.count) return;
+    const start: number = run.offset === undefined ? end ?? base : base + run.offset;
+    if (start < 0 || (end !== undefined && start < end)) return;
+    if (run.sizes) {
+      if (run.sizes.includes(0)) return;
+      end = run.sizes.reduce((n, size) => n + size, start);
+    } else {
+      if (!defaultSize) return;
+      end = start + run.count * defaultSize;
+    }
+    if (!Number.isSafeInteger(end)) return;
+  }
+  return end;
+}
+
 /**
  * Frame timing of a fragmented MP4: the first video track's initial samples in moov (when the file
  * was not written with empty_moov) plus every sample in the moof boxes, on the track's own clock.
@@ -475,21 +497,28 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
       // Fragment boxes are read strictly: a damaged moof or traf read in part would count as complete.
       const moofChildren = boxesStrict(moof, moofTop.start, moofTop.end);
       if (!moofChildren) return null;
-      for (const traf of moofChildren.filter((x) => x.type === 'traf')) {
+      const tracks = moofChildren.filter((x) => x.type === 'traf');
+      let previousEnd: number | undefined = range.base;
+      for (const traf of tracks) {
         const trafChildren = boxesStrict(moof, traf.start, traf.end);
         if (!trafChildren) return null;
         const tfhdBox = trafChildren.find((x) => x.type === 'tfhd');
         if (!tfhdBox) return null;
         const tfhd = readTfhd(moof, tfhdBox);
         if (!tfhd) return null;
-        if (tfhd.trackId !== id) continue; // another track's fragment; the page plays the first video track
+        const dataBase: number | undefined = tfhd.base ?? (tfhd.moofBase ? range.base : previousEnd);
+        if (tfhd.trackId !== id) {
+          if (index && traf !== tracks.at(-1)) {
+            const size = tfhd.size ?? trex.get(tfhd.trackId)?.size ?? 0;
+            previousEnd = dataBase === undefined ? undefined : trackDataEnd(moof, trafChildren, dataBase, size);
+          }
+          continue;
+        }
         sawVideoTraf = true;
         const defaultDur = tfhd.duration ?? trexDefault.duration;
-        const dataBase = tfhd.base ?? range.base;
-        let offset: number | undefined;
-        // Without an explicit base a later traf can start at the end of another track's data.
-        if ((tfhd.description ?? trexDefault.description) !== 1 || trafChildren.some((b) => b.type === 'senc' || b.type === 'saiz')
-          || (tfhd.base === undefined && !tfhd.moofBase && traf !== moofChildren.find((b) => b.type === 'traf'))) index = undefined;
+        let offset: number | undefined = dataBase;
+        if (dataBase === undefined || (tfhd.description ?? trexDefault.description) !== 1
+          || trafChildren.some((b) => b.type === 'senc' || b.type === 'saiz')) index = undefined;
         const tfdtBox = trafChildren.find((x) => x.type === 'tfdt');
         if (tfdtBox) {
           const base = readTfdt(moof, tfdtBox);
@@ -503,14 +532,13 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
           const trun = readTrun(moof, trunBox);
           if (!trun) return null;
           if (samples.length + trun.count > MAX_SAMPLES) return null;
-          if (trun.offset !== undefined) offset = dataBase + trun.offset;
-          else offset ??= dataBase;
+          if (trun.offset !== undefined && dataBase !== undefined) offset = dataBase + trun.offset;
           for (let i = 0; i < trun.count; i++) {
             const dur = trun.durations?.[i] ?? defaultDur;
             if (!dur) return null; // no duration from trun, tfhd or trex: the time cannot be known
             const cto = trun.ctos?.[i] ?? 0;
             samples.push({ dts, duration: dur, cto });
-            if (index) {
+            if (index && offset !== undefined) {
               const size = trun.sizes?.[i] ?? tfhd.size ?? trexDefault.size;
               const flags = trun.flags?.[i] ?? (i === 0 ? trun.firstFlags : undefined) ?? tfhd.flags ?? trexDefault.flags;
               index.list.push({ offset, size, key: !(flags & 0x10000), pts: dts + cto });
@@ -519,6 +547,7 @@ async function mp4FragmentedRate(blob: Blob, moov: Uint8Array, moofRanges: { bas
             dts += dur;
           }
         }
+        previousEnd = offset;
       }
     }
 

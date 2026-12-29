@@ -496,3 +496,25 @@ test('nearby MP4 samples share bounded reads while the decoder still gets each p
   assert.deepEqual(r.numbers, Array.from({ length: 90 }, (_, i) => i));
   assert.ok(r.tried, 'should read several samples at once');
 });
+
+test('fragmented MP4 with sound first can locate video relative to the end of the sound', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-interleaved-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = writeNumberedClip(join(root, 'source.mp4'), 60, 'N*40', 1000, [...h264(1000), '-g', '15']);
+  const file = join(root, 'audio-first.mp4');
+  const mux = spawnSync('ffmpeg', [
+    '-v', 'error', '-i', source, '-f', 'lavfi', '-i', 'anullsrc=d=2.5', '-map', '1:a', '-map', '0:v',
+    '-c:a', 'aac', '-c:v', 'copy', '-movflags', 'frag_keyframe+empty_moov+omit_tfhd_offset', file,
+  ], { encoding: 'utf8' });
+  assert.equal(mux.status, 0, mux.stderr);
+  const r = await read(file);
+  assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
+  assert.match(r.notes, /WebCodecs/);
+  const probe = spawnSync('ffprobe', [
+    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'json', file,
+  ], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  const rate = await detectFrameRate(await openAsBlob(file), true);
+  assert.deepEqual(rate?.samples?.list.map((s) => [s.offset, s.size]),
+    JSON.parse(probe.stdout).packets.map((p: { pos: string; size: string }) => [+p.pos, +p.size]));
+});
