@@ -527,7 +527,8 @@ async function makePrFixture(root: string, baseChange: 'edit' | 'delete' | 'none
   git('commit', '-qm', 'fork');
   const fork = git('rev-parse', 'HEAD');
 
-  git('checkout', '-q', '-b', 'head');
+  // Not "head": where file names ignore case, git takes it for HEAD, and the merge below does nothing.
+  git('checkout', '-q', '-b', 'topic');
   writeFileSync(join(origin, 'pr.txt'), 'pull request');
   if (prMedia) copyFileSync(await writeClip('fail-full-4hz', '.gif'), join(origin, 'pr.gif'));
   git('add', '.');
@@ -541,7 +542,7 @@ async function makePrFixture(root: string, baseChange: 'edit' | 'delete' | 'none
   git('add', '-A');
   git('commit', '-qm', 'base moved');
   const base = git('rev-parse', 'HEAD');
-  git('merge', '--no-ff', 'head', '-m', 'merge pull request');
+  git('merge', '--no-ff', 'topic', '-m', 'merge pull request');
   const merge = git('rev-parse', 'HEAD');
   return { origin, fork, base, head, merge };
 }
@@ -587,7 +588,7 @@ test('a shallow head checkout uses the merge base or names fetch-depth 0', async
   const f = await makePrFixture(root, 'edit', true);
   const clone = (name: string) => {
     const checkout = join(root, name);
-    gitAt(root)('clone', '-q', '--depth', '1', '--branch', 'head', `file://${f.origin}`, checkout);
+    gitAt(root)('clone', '-q', '--depth', '1', '--branch', 'topic', `file://${f.origin}`, checkout);
     return checkout;
   };
   const checkout = clone('with-origin');
