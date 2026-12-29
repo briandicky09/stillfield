@@ -7,8 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeNumberedClip } from './vfr-media.ts';
 import { writeClip } from './helpers.ts';
-import { dropFile } from './web-page.ts';
+import { base as pageBase, browser, dropFile } from './web-page.ts';
 import { dropFirstFragments, numberedClip, packetCount, probeVideo, readNumbers, readerTimes, shiftTfdt } from './frag-media.ts';
 
 const FLAGS = 'frag_keyframe+empty_moov+default_base_moof';
@@ -57,8 +58,6 @@ test('a saved part of a fragmented stream reads as the browser shows it, and a f
 });
 
 test('a fragmented file whose frames all start 1000 s in still reads their times', async (t) => {
-  // Only the reader is checked here, not the page: every frame starts after the 300 s the page
-  // screens, which is a separate problem described in the report of this change.
   const root = mkdtempSync(join(tmpdir(), 'stillfield-tfdt-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const base = numberedClip(join(root, 'base.mp4'), 180, 30, { bf: 0, g: 30, movflags: FLAGS });
@@ -70,4 +69,98 @@ test('a fragmented file whose frames all start 1000 s in still reads their times
   assert.ok(after && after.frames, 'no frame times after shifting every tfdt by 1000 s');
   assert.ok(Math.abs(after.frames.first - (before.frames.first + 1000)) < 0.05, `first ${after.frames.first}, expected ${before.frames.first + 1000}`);
   assert.ok(Math.abs(after.frames.last - (before.frames.last + 1000)) < 0.05, `last ${after.frames.last}, expected ${before.frames.last + 1000}`);
+});
+
+const output = [
+  '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0', '-g', '1', '-x264-params', 'scenecut=0',
+  '-pix_fmt', 'yuv420p', '-video_track_timescale', '30000', '-movflags', FLAGS,
+];
+
+test('a saved tail beyond the browser window reports no screening', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-late-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Keep the init segment and the last 18 fragments of a 310 s stream.
+  const full = writeNumberedClip(join(root, 'full.mp4'), 620, 'N*15000', 30000, output);
+  const file = join(root, 'tail.mp4');
+  writeFileSync(file, dropFirstFragments(readFileSync(full), 602));
+  assert.equal((await readerTimes(file))?.frames?.first, 301);
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  // Firefox starts this same tail at zero. Check the real clock first, then exercise the file clock there too.
+  const fileClock = `
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time, get() { return 301 + time.get.call(this); }, set(t) { time.set.call(this, Math.max(0, t - 301)); },
+    });
+    Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 301000000; } });
+  `;
+  const rebased = (await probeVideo(file)).firstTS === 0;
+  if (rebased) {
+    await page.goto(`${pageBase}/index.html`);
+    await page.setInputFiles('#file', file);
+    await page.waitForSelector('#report:not([hidden])');
+    assert.match(await page.innerText('#media-line'), /18 frames/);
+    await page.addInitScript(fileClock + `
+      Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get() { return 309.501; } });
+    `);
+  }
+  await page.goto(`${pageBase}/index.html`);
+  await page.setInputFiles('#file', file);
+  await page.waitForSelector('#report:not([hidden]), #error:not([hidden])');
+  assert.equal(await page.isVisible('#error'), false, await page.innerText('#error-text'));
+  assert.equal(await page.textContent('#verdict'), 'Warning');
+  const reasons = await page.innerText('#reasons');
+  assert.match(reasons, /No frame starts before 300 s.*301 s/);
+  assert.doesNotMatch(reasons, /Only the first|sampled/);
+  assert.doesNotMatch(await page.innerText('#media-line'), /sampled|screened at|seeking/);
+  for (const id of ['figures', 'windows-empty', 'field-caption', 'fix-verdict']) assert.equal(await page.isVisible('#' + id), false);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download-json')]);
+  const report = JSON.parse(readFileSync(await download.path(), 'utf8'));
+  assert.equal(report.complete, false);
+  assert.equal(report.media.frames, 0);
+  assert.equal(report.media.duration, 0);
+  assert.equal(report.media.fps, 0);
+  assert.doesNotMatch(report.media.notes.join(' '), /sampled|decoded|seeking/i);
+  assert.deepEqual(report.reasons.map((r: { code: string }) => r.code), ['no-frames', 'incomplete']);
+  await page.click('#samples button[data-name="fail-full-4hz"]');
+  await page.waitForSelector('#report:not([hidden]) #fix-verdict:visible');
+  assert.equal(await page.textContent('#verdict'), 'Fail');
+
+  // A duration that stays short after seeking to the end must not turn into a claim about 300 s.
+  const shorter = await dropFile(file, '30', (rebased ? fileClock : '') + `
+    Object.defineProperty(HTMLMediaElement.prototype, 'duration', { get() { return 8.501; } });
+  `);
+  assert.deepEqual(shorter.errors, []);
+  assert.match(shorter.reasons, /No frame starts before 8\.501 s/);
+  assert.doesNotMatch(shorter.reasons, /300 s|sampled/);
+});
+
+test('a late flashing file still fails when the browser seeks from the first picture', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-late-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const zero = join(root, 'zero.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+    'color=black:s=160x120:r=8,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '2', ...output, zero], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const file = join(root, 'late.mp4');
+  const bytes = readFileSync(zero);
+  writeFileSync(file, shiftTfdt(bytes, 301));
+  assert.equal((await readerTimes(file))?.frames?.first, 301);
+  // The page reads the late file. The decoder sees the same pictures with the first timestamp at zero.
+  const rebased = `
+    const create = URL.createObjectURL;
+    URL.createObjectURL = () => create.call(URL, new Blob([Uint8Array.from(atob('${bytes.toString('base64')}'), c => c.charCodeAt(0))], { type: 'video/mp4' }));
+  `;
+  // Also try a browser that names frames on the file clock but seeks from zero, and one without names.
+  const mixed = `
+    const Frame = VideoFrame;
+    window.VideoFrame = function (video) {
+      return new Frame(video, { timestamp: 301000000 + Math.round(video.currentTime * 1e6) });
+    };
+  `;
+  for (const init of ['', mixed, 'window.VideoFrame = undefined;']) {
+    const f = await dropFile(file, undefined, rebased + init);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.verdict, 'Fail', f.reasons);
+  }
 });

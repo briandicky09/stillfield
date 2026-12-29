@@ -164,7 +164,7 @@ class Job {
   finish(endTime?: number): { before: Report; after: Report } {
     const before = this.before.finish(endTime);
     const after = this.after.finish(endTime);
-    after.media.notes.push('Reduced flash filter applied to the analysed frames in this browser; the file written by `stillfield --fix` is screened again after encoding.');
+    if (after.media.frames) after.media.notes.push('Reduced flash filter applied to the analysed frames in this browser; the file written by `stillfield --fix` is screened again after encoding.');
     return { before, after };
   }
 }

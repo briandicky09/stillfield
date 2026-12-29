@@ -26,6 +26,8 @@ export interface Shot {
 
 export class FrameReader {
   named = true;
+  /** First picture beyond the window, only when the browser and the file agree after begin(). */
+  lateStart: number | null = null;
   /** Frames not yet confirmed when a browser that had named frames stopped doing so, or 0. */
   unchecked = 0;
   private failed = 0;
@@ -93,13 +95,22 @@ export class FrameReader {
   /**
    * Finds out if the browser names its frames, and where its clock starts: at the start of the file, or at the first
    * frame shown. False when frames cannot be found by their times: the file starts late or is trimmed, and the browser
-   * does not say what it makes of that.
+   * does not say what it makes of that. `initialTime` is the browser position before any seeks.
    */
-  async begin(): Promise<boolean> {
+  async begin(initialTime = 0): Promise<boolean> {
     const { at, from, to } = this.frames;
     const time = await this.seek(0);
     if (time !== null && Math.abs(time - at[from]) > SLACK && Math.abs(time) <= SLACK) this.zero = -at[from];
-    this.name(time);
+    const first = this.name(time);
+    const start = this.start(0);
+    // A saved stream can start beyond the cap. The browser must have opened there too, and both ends of
+    // the window must show that first picture. Asking for the second one would only seek to the cap again.
+    const pastEnd = this.whole ? start > this.end + SLACK : start >= this.end;
+    if (from === 0 && to > 0 && first === 0 && pastEnd && initialTime >= this.end && Math.abs(initialTime - start) <= SLACK) {
+      if (this.name(await this.seek(this.end)) !== first) return false;
+      this.lateStart = start;
+      return true;
+    }
     if (this.named && to - from > 1) {
       // WebKit names the first frame by the clock of the file, but seeks on one that starts with that frame.
       if (this.start(from) > SLACK && this.name(await this.seek(this.middle(from))) !== from) return false;
