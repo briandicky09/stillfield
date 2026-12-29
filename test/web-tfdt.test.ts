@@ -135,6 +135,47 @@ test('a saved tail beyond the browser window reports no screening', async (t) =>
   assert.doesNotMatch(shorter.reasons, /300 s|sampled/);
 });
 
+test('a player that clamps every seek beyond 300 s needs no repeated samples even without frame times', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-clamped-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = numberedClip(join(root, 'base.mp4'), 60, 30, { bf: 0, g: 60, movflags: FLAGS });
+  const file = join(root, 'late.mp4');
+  writeFileSync(file, shiftTfdt(readFileSync(base), 1000));
+  const result = await dropFile(file, undefined, `
+    window.VideoFrame = undefined;
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    let seeks = 0;
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set(t) {
+      if (++seeks > 10) throw new Error('repeating the first frame');
+      time.set.call(this, t);
+    } });
+  `);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.verdict, 'Warning');
+  assert.match(result.reasons, /No frame starts before 300 s.*1000 s/);
+  assert.doesNotMatch(result.reasons, /Only the first|sampled/);
+});
+
+test('one late picture alone cannot establish where the player clock starts', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-single-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const base = numberedClip(join(root, 'base.mp4'), 1, 30, { bf: 0, g: 30, movflags: FLAGS });
+  const file = join(root, 'late.mp4');
+  writeFileSync(file, shiftTfdt(readFileSync(base), 1000));
+  // WebKit moves its clock on a seek but always names the only picture.
+  const result = await dropFile(file, undefined, `
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    let position = 1000;
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time, get() { return position; }, set(t) { position = t; time.set.call(this, t); },
+    });
+  `);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.verdict, 'Warning');
+  assert.match(result.reasons, /1000 s.*could not confirm where/);
+  assert.doesNotMatch(result.reasons, /Only the first 300 s|No frame starts/);
+});
+
 test('a late flashing file still fails when the browser seeks from the first picture', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-late-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

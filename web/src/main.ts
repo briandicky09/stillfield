@@ -284,7 +284,21 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       duration = Math.min(duration, at[to - 1] + (to > 1 ? (at[to - 1] - at[0]) / (to - 1) : 1 / rate.fps));
     }
     const lengthKnown = Number.isFinite(duration) && duration > 0;
-    const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
+    const limit = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
+    let reader = frames
+      ? new FrameReader(frames, limit, lengthKnown && duration <= MAX_SECONDS, async (t) => {
+          await seekTo(t);
+          const frame = shownFrame(v);
+          frame?.close();
+          return frame && frame.timestamp / 1e6;
+        })
+      : null;
+    // A saved stream can have a long empty lead-in. Find the player's clock before setting the progress bar.
+    const saved = frames && frames.from === 0 && frames.at[0] >= limit && duration > MAX_SECONDS;
+    const ready = saved && await reader?.begin(initialTime, () => v.currentTime);
+    signal.throwIfAborted();
+    const total = reader?.sampleEnd ?? limit;
+    if (saved && !ready) reader = null;
     const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
     const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(3);
     const cli = 'Screen the file with the command line, which reads every frame with its own timing.';
@@ -295,13 +309,22 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const fh = Math.max(2, Math.round(display.height * k));
     const start = { type: 'start', width: fw, height: fh, format: 'rgba', displayWidth: display.width, displayHeight: display.height, fps, areaRule: s.area } as const;
     const media = { source: name, kind: 'video', width: W, height: H } as const;
-    const reasons: Reason[] = [];
-    if (isCut) reasons.push({ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` });
+    const cuts: Reason[] = isCut ? [{ code: 'incomplete', level: 'warn', message: `${cutMessage(cut)} ${cli}` }] : [];
+    const reasons = [...cuts];
     if (!lengthKnown) {
       reasons.push({
         code: 'incomplete',
         level: 'warn',
         message: `The video's length could not be read, so up to ${MAX_SECONDS} s were screened in the browser and anything after that was not. ${cli}`,
+      });
+    } else if (saved && !reader?.unread().count) {
+      const how = total < limit
+        ? `This player shows pictures from zero, so only the first ${+total.toFixed(3)} s on its clock were sampled.`
+        : `The player could not confirm where the video starts. Samples were taken on its clock up to ${total} s.`;
+      reasons.push({
+        code: 'incomplete',
+        level: 'warn',
+        message: `The first picture in the file starts at ${+frames.at[0].toFixed(3)} s. ${how} Flashing may have been missed. ${cli}`,
       });
     } else if (duration > MAX_SECONDS) {
       reasons.push({
@@ -325,7 +348,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     runJob(signal, async (w) => {
       try {
-        if (rate?.samples && !rate.transfer && frames && !isCut && lengthKnown) {
+        if (!saved && rate?.samples && !rate.transfer && frames && !isCut && lengthKnown) {
           const own = [`Decoded by this browser with WebCodecs at each frame's own time (frame rate ${rate.fps.toFixed(3)} fps).`, ...notes];
           let started = false;
           const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, () => {
@@ -344,20 +367,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           }
         }
         // A fresh start replaces both analyzers, all stills and all counts from a failed decode.
-        let reader = frames
-          ? new FrameReader(frames, total, lengthKnown && duration <= MAX_SECONDS, async (t) => {
-              await seekTo(t);
-              const frame = shownFrame(v);
-              frame?.close();
-              return frame && frame.timestamp / 1e6;
-            })
-          : null;
-        if (!(await reader?.begin(initialTime))) reader = null;
+        if (!saved && !(await reader?.begin(initialTime))) reader = null;
         const lateStart = reader?.lateStart ?? null;
         if (lateStart !== null) {
           const s3 = (t: number) => +t.toFixed(3);
           const message = `No frame starts before ${s3(total)} s in this browser. The first frame starts at ${s3(lateStart)} s. ${cli}`;
-          post(w, { ...start, media: { ...media, fps: 0, notes }, reasons: [{ code: 'incomplete', level: 'warn', message }] });
+          post(w, { ...start, media: { ...media, fps: 0, notes }, reasons: [...cuts, { code: 'incomplete', level: 'warn', message }] });
           post(w, { type: 'end', sampled: false });
           return;
         }

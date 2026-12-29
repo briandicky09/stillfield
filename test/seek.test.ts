@@ -137,6 +137,30 @@ test('a late start needs agreement from the browser at both ends of the window',
   assert.equal(stuck.lateStart, null);
 });
 
+test('a saved stream without frame names needs a clamped position after every seek', async () => {
+  for (const moves of [false, true]) {
+    let position = 1000;
+    const reader = new FrameReader({ at: Float64Array.of(1000, 1000.04), from: 0, to: 2 }, 300, false, async (t) => {
+      if (moves && t === 225) position = t;
+      return null;
+    });
+    await reader.begin(1000, () => position);
+    assert.equal(reader.lateStart, moves ? null : 1000);
+  }
+});
+
+test('a saved stream that seeks from zero must still be sampled, up to the end the player confirms', async () => {
+  const at = steady(30, 180).map((t) => 1000 + t);
+  for (const repeats of [true, false]) {
+    // WebKit reports a six second recording as over 1000 s long. Seeks to 6, 225 and 300 s show the same picture.
+    const reader = new FrameReader({ at, from: 0, to: 180, end: 1006 }, 300, false, async (t) =>
+      t === 0 ? 1000 : !repeats && t === 6 ? 1004 : 1005.9);
+    assert.equal(await reader.begin(1000), false);
+    assert.equal(reader.lateStart, null);
+    assert.equal(reader.sampleEnd, repeats ? 6 : null);
+  }
+});
+
 test('an even rate also reads a last frame that is shorter than its samples', () => {
   const at = steady(24, 72);
   const reader = new FrameReader({ at, from: 0, to: 72 }, at[71] + 0.001, true, async () => null);
