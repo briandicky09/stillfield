@@ -114,8 +114,15 @@ test('a late start needs agreement from the browser at both ends of the window',
     assert.equal(await mixed.begin(301), false);
     assert.equal(mixed.lateStart, null);
   }
+  // It seeks from its first picture and names the times of the file, but the first seek or two still show the picture before.
+  for (const late of [1, 2]) {
+    let seeks = 0;
+    const slow = make(async (t) => t === 0 || ++seeks <= late ? 301 : 301.2);
+    assert.equal(await slow.begin(301), false);
+    assert.equal(slow.lateStart, null);
+  }
   // With one picture, or a first one that stays longer than the window, both ends look the same on either clock.
-  for (const times of [[301], [301, 601]]) {
+  for (const times of [[301], [301, 460], [301, 601]]) {
     const held = new FrameReader({ at: Float64Array.from(times), from: 0, to: times.length }, 300, false, async () => 301);
     await held.begin(301);
     assert.equal(held.lateStart, null);
