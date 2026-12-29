@@ -141,6 +141,25 @@ test('a GIF with a damaged frame is not a pass: exit 2, valid JSON, not complete
   assert.match(rep.reasons.find((x: { code: string }) => x.code === 'incomplete').message, /1 of 2 frames/);
 });
 
+test('a GIF cut inside a later frame keeps the complete frames and reports the missing part', () => {
+  const whole = makeGif(32, 32, [{ color: 1, delay: 10 }, { color: 2, delay: 20 }], null);
+  const second = new omggif.GifReader(whole as unknown as ConstructorParameters<typeof omggif.GifReader>[0]).frameInfo(1);
+  const cut = whole.slice(0, second.data_offset + 2);
+  const gif = decodeGif(cut);
+  assert.equal(gif.truncated, true);
+  assert.equal(gif.frames.length, 1);
+  assert.deepEqual(gif.delays, [0.1]);
+  assert.deepEqual([...gif.frames[0].slice(0, 3)], [255, 255, 255]);
+
+  const file = join(OUT, 'cut-inside-frame.gif');
+  writeFileSync(file, cut);
+  const r = runCli([file, '--json']);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.complete, false);
+  assert.ok(rep.reasons.some((x: { code: string }) => x.code === 'incomplete'));
+});
+
 test('the part of a frame outside the picture is not drawn', () => {
   const bytes = makeGif(8, 8, [{ color: 1, delay: 10 }, { color: 0, delay: 10, rect: [4, 0, 4, 8] }]);
   const second = new omggif.GifReader(bytes as unknown as ConstructorParameters<typeof omggif.GifReader>[0]).frameInfo(1);
