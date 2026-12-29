@@ -667,6 +667,7 @@ async function webmFrames(blob: Blob, collect = false): Promise<{ maxFps: number
   let track = { number: 0, isVideo: false, vp8: false, encoded: false, start: 0, end: 0 };
   let video: typeof track | null = null;
   const list: Sample[] = [];
+  let firstHeader = new Uint8Array();
   let complete = true;
   let cut = false;
   const times: number[] = [];
@@ -718,7 +719,11 @@ async function webmFrames(blob: Blob, collect = false): Promise<{ maxFps: number
         // Block groups can carry a second (alpha) plane or a new codec state. Do not lose either.
         if (id.value !== SIMPLE_BLOCK || (buf[q + 2] & 0x0e) || list.length >= MAX_SAMPLES) collect = false;
         const offset = at + q + 3;
-        if (collect) list.push({ offset, size: at + start + size.value - offset, key: !!(buf[q + 2] & 0x80), pts: time });
+        if (collect) {
+          const length = at + start + size.value - offset;
+          if (!list.length && length >= 5) firstHeader = buf.slice(q + 3, q + 8);
+          list.push({ offset, size: length, key: !!(buf[q + 2] & 0x80), pts: time });
+        }
         if (buf[q + 2] & 0x06) complete = false; // several frames in one block, with one time
         // VP8 can hold reference pictures that are never shown.
         if (!video.vp8 || video.encoded || buf[q + 3] & 0x10) shown.push(time);
@@ -737,7 +742,7 @@ async function webmFrames(blob: Blob, collect = false): Promise<{ maxFps: number
   let samples: Samples | undefined;
   if (collect && frames && !cut && video && !video.encoded && video.end - video.start <= 1 << 20 && list.length === shown.length) {
     const trackBytes = await bytes(blob, video.start, video.end);
-    samples = webmSamples(trackBytes, list);
+    samples = webmSamples(trackBytes, list, firstHeader);
   }
   if (!entries.length || !(scale > 0)) return { maxFps: 0, frames, cut, samples };
   const second = 1e9 / scale;

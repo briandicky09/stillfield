@@ -1199,3 +1199,9 @@ test('a dash recording stopped exactly between two segments is not provably cut'
   const cut = data.subarray(0, boxes[lastMoof].start);
   assert.equal(await cutShort(new Blob([cut])), 'cut');
 });
+
+test('WebM uses the VP9 key frame profile and bit depth when the track has no CodecPrivate', async () => {
+  const file = make('vp9-10.webm', '8', ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-pix_fmt', 'yuv420p10le']);
+  const rate = await detectFrameRate(await openAsBlob(file), true);
+  assert.match(rate?.samples?.config.codec ?? '', /^vp09\.02\.\d\d\.10$/);
+});

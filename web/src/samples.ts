@@ -207,21 +207,30 @@ export function mp4Samples(b: Uint8Array, trak: Box, table: Box, pts: Float64Arr
 }
 
 /** WebM VP9 CodecPrivate is a list of feature, length and value triples. */
-function vp9(data: Uint8Array): VideoDecoderConfig | undefined {
-  let profile = 0, level = 10, depth = 8;
+function vp9(data: Uint8Array, first: Uint8Array): VideoDecoderConfig | undefined {
+  // CodecPrivate is optional. In the uncompressed key frame header the low profile bit
+  // comes first. Profile 3 inserts a reserved zero bit before show_existing_frame.
+  if (first.length < 5 || first[0] >> 6 !== 2) return;
+  const profile = ((first[0] >> 5) & 1) | ((first[0] >> 3) & 2);
+  const shift = profile === 3 ? 1 : 0;
+  if (first[0] & (shift ? 0x0e : 0x0c)) return; // reserved, show_existing_frame or inter frame
+  const sync = u32(first, 1) >>> (8 - shift);
+  if ((sync & 0xffffff) !== 0x498342) return;
+  const depth = profile < 2 ? 8 : (first[4] & (0x80 >> shift)) ? 12 : 10;
+  let level = 10;
   for (let p = 0; p < data.length;) {
     const id = data[p++], length = data[p++];
     if (length !== 1 || p >= data.length) return;
     const value = data[p++];
-    if (id === 1) profile = value;
+    if (id === 1 && profile !== value) return;
     if (id === 2) level = value;
-    if (id === 3) depth = value;
+    if (id === 3 && depth !== value) return;
   }
   return { codec: `vp09.${decimal(profile)}.${decimal(level)}.${decimal(depth)}` };
 }
 
 /** A WebM track with no separate alpha plane, picture transform or content encoding. */
-export function webmSamples(b: Uint8Array, list: Sample[]): Samples | undefined {
+export function webmSamples(b: Uint8Array, list: Sample[], first: Uint8Array): Samples | undefined {
   let codec = '', width = 0, height = 0;
   let extra = new Uint8Array();
   const read = (start: number, end: number, video: boolean): boolean => {
@@ -250,7 +259,7 @@ export function webmSamples(b: Uint8Array, list: Sample[]): Samples | undefined 
     return true;
   };
   if (!read(0, b.length, false) || !width || !height) return;
-  const decoder = codec === 'V_VP8' ? { codec: 'vp8' } : codec === 'V_VP9' ? vp9(extra)
+  const decoder = codec === 'V_VP8' ? { codec: 'vp8' } : codec === 'V_VP9' ? vp9(extra, first)
     : codec === 'V_AV1' ? config('av01', extra) : undefined;
   if (decoder) return { config: { ...decoder, codedWidth: width, codedHeight: height }, turns: 0, list };
 }
