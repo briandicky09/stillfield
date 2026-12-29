@@ -103,13 +103,13 @@ export class FrameReader {
     if (time !== null && Math.abs(time - at[from]) > SLACK && Math.abs(time) <= SLACK) this.zero = -at[from];
     const first = this.name(time);
     const start = this.start(0);
-    // A saved stream can start beyond the cap. The browser must have opened there too, and both ends of
-    // the window must show that first picture. Asking for the second one would only seek to the cap again.
+    // A saved stream can start beyond the cap. The browser must have opened there too, and seeks far into the window
+    // must still show that first picture. A browser that seeks from its first picture shows a later one there, if one
+    // starts in the first half. A seek can be done before its picture is up, so one answer is not enough.
     const pastEnd = this.whole ? start > this.end + SLACK : start >= this.end;
-    // A browser that seeks from its first picture shows a later one at the far end, but only if one starts within the window.
-    const telling = to > 1 && at[1] - at[0] < this.end - SLACK;
+    const telling = to > 1 && at[1] - at[0] < this.end / 2;
     if (from === 0 && first === 0 && telling && pastEnd && initialTime >= this.end && Math.abs(initialTime - start) <= SLACK) {
-      if (this.name(await this.seek(this.end)) !== first) return false;
+      for (const part of [1, 0.75, 1]) if (this.name(await this.seek(this.end * part)) !== first) return false;
       this.lateStart = start;
       return true;
     }
