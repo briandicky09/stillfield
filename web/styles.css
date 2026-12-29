@@ -233,6 +233,9 @@ td .lvl.warn { background: var(--warn); }
   .fig-lead { display: none; }
   .rule-figure svg { max-width: 420px; }
 }
+@media (max-width: 430px) {
+  #busy-detail { min-height: 4.5em; }
+}
 @media (max-width: 860px) {
   .screen { grid-template-columns: minmax(0, 1fr); padding: var(--space-4) var(--space-4) var(--space-6); }
   .intake { position: static; }
