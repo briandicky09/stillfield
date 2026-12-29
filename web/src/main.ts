@@ -195,14 +195,14 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   };
   signal.addEventListener('abort', release, { once: true });
   // Removing the source can leave a pending load or seek without a completion event.
-  const waitFor = (event: 'loadeddata' | 'seeked') => new Promise<void>((resolve, reject) => {
+  const waitFor = (event: 'loadeddata' | 'seeked', video = v) => new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const cleanup = () => {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', startLimit);
       signal.removeEventListener('abort', abort);
-      v.removeEventListener(event, ready);
-      v.removeEventListener('error', error);
+      video.removeEventListener(event, ready);
+      video.removeEventListener('error', error);
     };
     const ready = () => { cleanup(); resolve(); };
     const abort = () => { cleanup(); reject(signal.reason); };
@@ -223,8 +223,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     startLimit();
     if (event === 'loadeddata') document.addEventListener('visibilitychange', startLimit);
     signal.addEventListener('abort', abort);
-    v.addEventListener(event, ready);
-    v.addEventListener('error', error);
+    video.addEventListener(event, ready);
+    video.addEventListener('error', error);
   });
   try {
     try {
@@ -321,11 +321,11 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     }
     runJob(signal, async (w) => {
       try {
-        if (rate?.samples && frames && !isCut && lengthKnown) {
+        if (rate?.samples && !rate.transfer && frames && !isCut && lengthKnown) {
           const own = [`Decoded by this browser with WebCodecs at each frame's own time (frame rate ${rate.fps.toFixed(3)} fps).`, ...notes];
           const ok = await decodeVideo(blob, v, rate.samples, frames, ctx, w, {
             ...start, media: { ...media, notes: own }, reasons,
-          }, signal, MAX_SECONDS).catch(() => false);
+          }, signal, MAX_SECONDS, waitFor).catch(() => false);
           if (signal.aborted) return;
           if (ok) {
             post(w, { type: 'end', endTime: total, sampled: false });

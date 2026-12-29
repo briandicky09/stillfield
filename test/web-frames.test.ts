@@ -540,3 +540,52 @@ test('a picture starting exactly at the end of the movie edit is read without a 
   assert.doesNotMatch(r.reasons, /not read|could not be checked/);
   assert.match(r.notes, /WebCodecs/);
 });
+
+/** One colour for each picture, 30 a second, as the encoder gets it: 8 or 10 bit Y, U and V. */
+function writeColours(file: string, pictures: number[][], output: string[], ten = false): string {
+  const width = 320, height = 180, area = width * height;
+  const raw = pictures.map(([y, u, v]) => {
+    const planes = new (ten ? Uint16Array : Uint8Array)(area * 1.5);
+    planes.fill(y, 0, area).fill(u, area, area * 1.25).fill(v, area * 1.25);
+    return Buffer.from(planes.buffer);
+  });
+  const pix = ten ? 'yuv420p10le' : 'yuv420p';
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', pix, '-s', `${width}x${height}`, '-r', '30', '-i', '-',
+    ...output, '-pix_fmt', pix, file], { input: Buffer.concat(raw) });
+  assert.equal(r.status, 0, String(r.stderr));
+  return file;
+}
+const pictures = (n: number, at: (i: number) => number[]) => Array.from({ length: n }, (_, i) => at(i));
+const x264 = (params: string) => ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '4', '-bf', '0', '-x264-params', params];
+
+test('a black start does not hide that the decoder reads the colours in another way', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-colours-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // The file does not name its colours. As BT.709, which the decoder takes, these two are nearly as bright as each other.
+  const flash = [[164, 60, 60], [164, 158, 172]];
+  const file = writeColours(join(root, 'black.webm'), pictures(120, (i) => (i < 30 ? [16, 128, 128] : flash[Math.floor((i * 8) / 30) % 2])),
+    ['-c:v', 'libvpx-vp9', '-b:v', '0', '-crf', '4', '-deadline', 'realtime', '-cpu-used', '8']);
+  const r = await dropFile(file);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.verdict, 'Fail', r.reasons);
+});
+
+test('a video whose colours change in the middle, or are HDR, is left to the video element', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-joined-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const grey = (y: number, u = 128) => pictures(30, () => [y, u, u]);
+  const bt709 = 'colorprim=bt709:transfer=bt709:colormatrix=bt709';
+  writeColours(join(root, 'full.mp4'), grey(120), x264(`fullrange=on:${bt709}`));
+  writeColours(join(root, 'limited.mp4'), grey(120), x264(`fullrange=off:${bt709}`));
+  writeFileSync(join(root, 'list.txt'), "file 'full.mp4'\nfile 'limited.mp4'\n");
+  const joined = join(root, 'joined.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'concat', '-i', join(root, 'list.txt'), '-c', 'copy', joined], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const hdr = writeColours(join(root, 'hdr.mp4'), grey(400, 512), x264('colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc'), true);
+  assert.match((await read(join(root, 'full.mp4'))).notes, /WebCodecs/);
+  for (const file of [joined, hdr]) {
+    const { notes, reasons } = await read(file);
+    assert.match(notes, /seeking/, file);
+    assert.doesNotMatch(reasons, /not read|could not be checked/);
+  }
+});
