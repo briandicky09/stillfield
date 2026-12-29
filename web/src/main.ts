@@ -271,7 +271,11 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       duration = v.duration;
     }
     // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
-    if (cut === 'short' && frames && rate) duration = Math.min(duration, frames.at[frames.to - 1] + 1 / rate.fps);
+    if (cut === 'short' && frames && rate) {
+      const { at, to } = frames;
+      // The rate in the header can be anything, so the last frame stays as long as the others do on average.
+      duration = Math.min(duration, at[to - 1] + (to > 1 ? (at[to - 1] - at[0]) / (to - 1) : 1 / rate.fps));
+    }
     const lengthKnown = Number.isFinite(duration) && duration > 0;
     const total = lengthKnown ? Math.min(duration, MAX_SECONDS) : MAX_SECONDS;
     const fps = s.fps === 'auto' ? (rate && Number.isFinite(rate.maxFps) ? Math.min(rate.fps, MAX_SAMPLE_FPS) : MAX_SAMPLE_FPS) : Number(s.fps);
