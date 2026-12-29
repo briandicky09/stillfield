@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { base, browser } from './web-page.ts';
+import { base, browser, dropFile } from './web-page.ts';
 import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
 
 async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string }> {
@@ -205,4 +205,49 @@ test('fragmented MP4 with frag_keyframe (no empty_moov) and B-frames: edit list 
   const missed = expected.length - result.numbers.length;
   if (missed > 2) assert.match(result.reasons, new RegExp(`${missed} of the video's \\d+ frames`));
   assert.doesNotMatch(result.reasons, /frame rate could not be read/);
+});
+
+test('a video that paints nothing after seeking is read from its frames even without reliable times', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-paint-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'flash.mp4');
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+    'color=black:s=160x120:r=8,geq=lum=if(mod(N\\,2)\\,235\\,16):cb=128:cr=128', '-t', '2', ...plain(1000), file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  // The first `good` pictures are drawn, and from then on nothing is.
+  const broken = (good: number) => `
+    const ctx = Object.getPrototypeOf(new OffscreenCanvas(1, 1).getContext('2d'));
+    const draw = ctx.drawImage;
+    ctx.drawImage = function (source, ...args) {
+      if (!(source instanceof HTMLVideoElement) || source.currentTime < ${good} / 8) draw.call(this, source, ...args);
+    };
+  `;
+  const noTimes = `Object.defineProperty(VideoFrame.prototype, 'timestamp', { get() { return 0; } });`;
+  for (const good of [0, 1, 5]) {
+    const recovered = await dropFile(file, undefined, noTimes + broken(good));
+    assert.deepEqual(recovered.errors, []);
+    assert.equal(recovered.verdict, 'Fail', `${good} good pictures`);
+    assert.equal(recovered.played, false);
+
+    // Without a second source the white background must not pass for a picture.
+    const blank = await dropFile(file, undefined, broken(good) + 'window.VideoFrame = undefined;');
+    assert.match(blank.errors.join(' '), /did not show.*another browser.*command line/);
+    assert.notEqual(blank.verdict, 'Pass');
+  }
+
+  const slide = join(root, 'slide.mp4');
+  const still = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:r=8', '-t', '2', ...plain(1000), slide], { encoding: 'utf8' });
+  assert.equal(still.status, 0, still.stderr);
+  const white = await dropFile(slide, undefined, noTimes);
+  assert.deepEqual(white.errors, []);
+  assert.equal(white.verdict, 'Pass');
+
+  // A see-through picture draws nothing either, and that is no fault of the browser.
+  const clear = join(root, 'clear.webm');
+  const none = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black@0:s=160x120:r=8:d=2,format=rgba',
+    '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', clear], { encoding: 'utf8' });
+  assert.equal(none.status, 0, none.stderr);
+  const through = await dropFile(clear, undefined, noTimes);
+  assert.deepEqual(through.errors, []);
+  assert.equal(through.verdict, 'Pass');
 });

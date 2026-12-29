@@ -353,6 +353,14 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         // The final picture can be shorter than a sampling interval.
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
         let sent = 0;
+        // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
+        let unseen = false;
+        const check = new OffscreenCanvas(16, 16).getContext('2d', { willReadFrequently: true })!;
+        const paints = (source: HTMLVideoElement | VideoFrame) => {
+          check.clearRect(0, 0, 16, 16);
+          check.drawImage(source, 0, 0, 16, 16);
+          return new Uint32Array(check.getImageData(0, 0, 16, 16).data.buffer).some((pixel) => pixel !== 0);
+        };
         let endTime: number | undefined = lengthKnown ? total : undefined;
         read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
@@ -366,6 +374,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           }
           let found = false;
           let right = false;
+          let blank = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -381,23 +390,39 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             }
             if (signal.aborted) return;
             // The video can move on to another frame at any moment, so the time and the picture come from one object.
-            const frame = found ? shownFrame(v) : null;
+            let frame = found ? shownFrame(v) : null;
             // Some versions give a rotated video unrotated frames. The size can also change in the middle of a video.
-            const upright = frame?.displayWidth === v.videoWidth && frame.displayHeight === v.videoHeight;
+            const fits = () => frame !== null && frame.displayWidth === v.videoWidth && frame.displayHeight === v.videoHeight;
+            const upright = fits();
+            let source: HTMLVideoElement | VideoFrame = upright ? frame! : v;
+            blank = source === v && !paints(v);
+            if (blank) {
+              frame ??= shownFrame(v);
+              // A frame that is see-through itself draws nothing either, and then nothing is lost.
+              if (fits()) {
+                source = frame!;
+                blank = false;
+              }
+            }
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);
-            ctx.drawImage(upright ? frame : v, 0, 0, fw, fh);
-            const time = upright ? frame.timestamp / 1e6 : null;
+            ctx.drawImage(source, 0, 0, fw, fh);
+            const time = upright ? frame!.timestamp / 1e6 : null;
             frame?.close();
             right = !found || reader!.drawn(time);
           }
           // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
+          unseen ||= blank;
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
+        }
+        if (unseen) {
+          w.terminate();
+          throw new Error('This browser did not show the video frames. Try another browser or screen the file with the Stillfield command line.');
         }
         const message = missedFrames();
         post(w, { type: 'end', endTime, sampled: message !== null, reasons: message ? [{ code: 'sample-rate', level: 'warn', message }] : [] });
