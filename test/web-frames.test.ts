@@ -589,3 +589,18 @@ test('a video whose colours change in the middle, or are HDR, is left to the vid
     assert.doesNotMatch(reasons, /not read|could not be checked/);
   }
 });
+
+test('a video longer than the limit and than its header says is compared from its first picture', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-header-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = writeNumberedClip(join(root, 'long.webm'), 65, 'N*5000', 1000, vp9);
+  const bytes = readFileSync(file);
+  const p = bytes.indexOf(Buffer.from([0x44, 0x89, 0x88])); // Duration, 8 bytes
+  assert.ok(p > 0 && bytes.readDoubleBE(p + 3) > 300_000);
+  bytes.writeDoubleBE(290_000, p + 3);
+  writeFileSync(file, bytes);
+  const r = await read(file);
+  assert.match(r.notes, /WebCodecs/);
+  assert.match(r.reasons, /Only the first 300 s/);
+  assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i));
+});

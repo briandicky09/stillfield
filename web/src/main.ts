@@ -269,8 +269,6 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       // The length in the header can be too short. Chromium finds that out when it reads the end.
       await seekTo(duration);
       duration = v.duration;
-      // The decoder compares its first picture to the element, which is now at the end.
-      if (rate?.samples && !isCut && duration <= MAX_SECONDS) await seekTo(0);
     }
     const measured = duration;
     // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
