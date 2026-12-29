@@ -81,6 +81,7 @@ test('a short final video picture still counts toward the flash limit', async ()
   } });
   Object.assign(globalThis, { OffscreenCanvas: class {
     getContext() { return this; }
+    clearRect() {}
     fillRect() {}
     drawImage() {}
     getImageData() {
