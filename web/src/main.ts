@@ -354,7 +354,6 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         const n = shots ? shots.length : Math.max(1, Math.ceil(total * fps - 1e-6));
         let sent = 0;
         // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
-        let shown = false;
         let unseen = false;
         const check = new OffscreenCanvas(16, 16).getContext('2d', { willReadFrequently: true })!;
         const paints = (source: HTMLVideoElement | VideoFrame) => {
@@ -405,7 +404,6 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
                 blank = false;
               }
             }
-            shown ||= paints(source);
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
@@ -422,7 +420,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
-        if (sent && (unseen || !shown)) {
+        if (unseen) {
           w.terminate();
           throw new Error('This browser did not show the video frames. Try another browser or screen the file with the Stillfield command line.');
         }

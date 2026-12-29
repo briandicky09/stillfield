@@ -241,4 +241,13 @@ test('a video that paints nothing after seeking is read from its frames even wit
   const white = await dropFile(slide, undefined, noTimes);
   assert.deepEqual(white.errors, []);
   assert.equal(white.verdict, 'Pass');
+
+  // A see-through picture draws nothing either, and that is no fault of the browser.
+  const clear = join(root, 'clear.webm');
+  const none = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black@0:s=160x120:r=8:d=2,format=rgba',
+    '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', clear], { encoding: 'utf8' });
+  assert.equal(none.status, 0, none.stderr);
+  const through = await dropFile(clear, undefined, noTimes);
+  assert.deepEqual(through.errors, []);
+  assert.equal(through.verdict, 'Pass');
 });
