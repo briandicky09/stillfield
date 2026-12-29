@@ -270,6 +270,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
       await seekTo(duration);
       duration = v.duration;
     }
+    const measured = duration;
     // The header of a cut file still gives the length of the whole one. What was read ends with its last frame.
     if (cut === 'short' && frames && rate) {
       const { at, to } = frames;
@@ -364,6 +365,13 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         let sent = 0;
         // WebKit on Linux draws nothing from a video after a seek, although its frames have the pictures.
         let unseen = false;
+        // Safari shows nothing before the first picture, when that one starts later than the video. There is no picture
+        // to read then. The file has to say so itself: when its times are not known, or when the browser counts them
+        // from another start, the report says what was not shown. A browser that counts from the first picture gives a
+        // length that is shorter by the time before it, or shows pictures before the file has any.
+        let gap = false;
+        let shownFrom = 0;
+        const firstAt = rate?.frames ? rate.frames.at[rate.frames.from] : Infinity;
         const check = new OffscreenCanvas(16, 16).getContext('2d', { willReadFrequently: true })!;
         const paints = (source: HTMLVideoElement | VideoFrame) => {
           check.clearRect(0, 0, 16, 16);
@@ -384,6 +392,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let found = false;
           let right = false;
           let blank = false;
+          let nothing = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -407,8 +416,24 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             blank = source === v && !paints(v);
             if (blank) {
               frame ??= shownFrame(v);
+              nothing = frame === null && typeof VideoFrame !== 'undefined';
+              // After a stretch without a picture Safari can show nothing for the first one either, however long the page
+              // waits. The next seek brings it up, so seek again within the same frame.
+              for (let again = 5; again && nothing && !unseen && target >= firstAt; again--) {
+                try {
+                  await seekTo(target + (again % 2) / 1000);
+                } catch {
+                  if (signal.aborted) return;
+                  break;
+                }
+                await new Promise((r) => setTimeout(r, 50));
+                if (signal.aborted) return;
+                frame = shownFrame(v);
+                nothing = frame === null;
+              }
               // A frame that is see-through itself draws nothing either, and then nothing is lost.
-              if (fits()) {
+              if (paints(v)) blank = false;
+              else if (fits()) {
                 source = frame!;
                 blank = false;
               }
@@ -422,19 +447,29 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             frame?.close();
             right = !found || reader!.drawn(time);
           }
+          if (blank && nothing && !sent && target < firstAt) {
+            gap = true;
+            continue;
+          }
           // When a frame never came up, the one before it stays, not some other picture. The warning counts it.
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           unseen ||= blank;
+          if (!sent) shownFrom = target;
           const img = ctx.getImageData(0, 0, fw, fh);
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
-        if (unseen) {
+        if (unseen || (gap && !sent)) {
           w.terminate();
           throw new Error('This browser did not show the video frames. Try another browser or screen the file with the Stillfield command line.');
         }
         const message = missedFrames();
-        post(w, { type: 'end', endTime, sampled: message !== null, reasons: message ? [{ code: 'sample-rate', level: 'warn', message }] : [] });
+        const late: Reason[] = message ? [{ code: 'sample-rate', level: 'warn', message }] : [];
+        const sameClock = rate?.frames?.end !== undefined && Math.abs(measured - rate.frames.end) < firstAt / 2;
+        if (gap && !(sameClock && shownFrom >= firstAt)) {
+          late.push({ code: 'incomplete', level: 'warn', start: 0, end: shownFrom, message: `This browser showed no picture before ${+shownFrom.toFixed(2)} s, and the file does not say that its first one starts there, so flashing before that can be missed. ${cli}` });
+        }
+        post(w, { type: 'end', endTime, sampled: message !== null, reasons: late });
       } finally {
         if (!signal.aborted) release();
       }
