@@ -3,9 +3,9 @@ import { appendFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileS
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
-import type { AreaRule, Report } from './core/types.ts';
+import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { fmtTime } from './core/format.ts';
-import { sameFile, screen, toSarif } from './node/screen.ts';
+import { notScreenedResult, sameFile, screen, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { isLfsPointer, parseDisplay, pngFiles } from './node/sources.ts';
 import { escapeCell, escapeData, escapeProperty } from './node/workflow.ts';
@@ -196,6 +196,7 @@ async function main(): Promise<number> {
   };
   if (files.some(overwritesInput)) throw new Error(`refusing to overwrite an input with ${sarifPath}`);
   const reports: Report[] = [];
+  const inputErrors: NotScreened[] = [];
   const rows: string[] = [];
   let errors = 0;
   const options = { areaRule: area, display, timeline: false };
@@ -217,6 +218,7 @@ async function main(): Promise<number> {
       }
     } catch (e) {
       errors++;
+      inputErrors.push(notScreenedResult(f, e instanceof Error ? e.message : String(e)));
       rows.push(`| \`${escapeCell(f)}\` | NOT SCREENED | | | | |`);
       console.log(`::error file=${escapeProperty(f)},title=stillfield could not screen::${escapeData(e instanceof Error ? e.message : String(e))}`);
     }
@@ -248,7 +250,7 @@ async function main(): Promise<number> {
   }
   const sarifWritten = publish(() => {
     mkdirSync(dirname(sarifPath), { recursive: true });
-    writeFileSync(sarifPath, JSON.stringify(toSarif(reports), null, 2));
+    writeFileSync(sarifPath, JSON.stringify(toSarif(reports, process.cwd(), inputErrors), null, 2));
   });
   const stepSummary = env('GITHUB_STEP_SUMMARY');
   if (stepSummary) publish(() => appendFileSync(stepSummary, summary));

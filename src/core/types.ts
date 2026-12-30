@@ -168,3 +168,16 @@ export interface Report {
   media: MediaInfo;
   disclaimer: string;
 }
+
+/**
+ * JSON output for an input Stillfield could not screen at all. It deliberately has no verdict, wcag231 or complete
+ * field: no screen ran, so none of those answers exists. Batch output keeps one entry per input, in input order.
+ */
+export interface NotScreened {
+  schema: 'stillfield/not-screened@1';
+  tool: { name: string; version: string };
+  /** The input exactly as it was given. */
+  source: string;
+  /** Why no frame of it could be screened. */
+  error: string;
+}

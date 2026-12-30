@@ -1,15 +1,20 @@
 // High level Node API: screen a file or URL, write a reduced flash version, build SARIF.
 import { extname, basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { FlashAnalyzer } from '../core/analyzer.ts';
+import { FlashAnalyzer, VERSION } from '../core/analyzer.ts';
 import { ReducedFlashFilter } from '../core/fix.ts';
 import { GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
 import { existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import type { AreaRule, Reason, Report } from '../core/types.ts';
+import type { AreaRule, NotScreened, Reason, Report } from '../core/types.ts';
 import { decodeVideo, encodeTimedGif, encodeTimedVideo, encodeVideo, probe } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
 import { openSource } from './sources.ts';
 import type { OpenOptions, Source } from './sources.ts';
+
+/** Machine readable proof that one input could not be screened. It is not a report and makes no pass or fail claim. */
+export function notScreenedResult(source: string, error: string): NotScreened {
+  return { schema: 'stillfield/not-screened@1', tool: { name: 'stillfield', version: VERSION }, source, error };
+}
 
 export interface ScreenOptions extends OpenOptions {
   areaRule?: AreaRule;
@@ -370,8 +375,31 @@ const RULES: Record<string, { name: string; text: string }> = {
 /** Every reason code has a SARIF rule (checked by the tests). */
 export const SARIF_RULE_IDS = Object.keys(RULES);
 
-export function toSarif(reports: Report[], baseDir = process.cwd()): object {
+function sarifUri(source: string, baseDir: string): string {
+  return /^[a-z]+:\/\//i.test(source)
+    ? source
+    : relative(baseDir, source)
+        .split(sep)
+        .map((part) => encodeURIComponent(part))
+        .join('/');
+}
+
+export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened: NotScreened[] = []): object {
   const ids = Object.keys(RULES);
+  const rules = ids.map((id) => ({
+    id,
+    name: RULES[id].name,
+    shortDescription: { text: RULES[id].text },
+    helpUri: 'https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html',
+  }));
+  if (notScreened.length) {
+    rules.push({
+      id: 'not-screened',
+      name: 'NotScreened',
+      shortDescription: { text: 'The input could not be read, so no flash screen ran.' },
+      helpUri: 'https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html',
+    });
+  }
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
@@ -382,42 +410,48 @@ export function toSarif(reports: Report[], baseDir = process.cwd()): object {
             name: 'stillfield',
             version: reports[0]?.tool.version ?? '0.0.0',
             informationUri: 'https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html',
-            rules: ids.map((id) => ({
-              id,
-              name: RULES[id].name,
-              shortDescription: { text: RULES[id].text },
-              helpUri: 'https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html',
-            })),
+            rules,
           },
         },
-        results: reports.flatMap((r) =>
-          r.reasons.map((x) => ({
-            ruleId: x.code,
-            ruleIndex: ids.indexOf(x.code),
-            level: x.level === 'fail' ? 'error' : x.level === 'warn' ? 'warning' : 'note',
-            message: {
-              text:
-                (x.start !== undefined ? `${x.start.toFixed(2)} s to ${(x.end ?? x.start).toFixed(2)} s: ` : '') +
-                x.message +
-                ' Screening result, not a certification.',
-            },
+        results: [
+          ...reports.flatMap((r) =>
+            r.reasons.map((x) => ({
+              ruleId: x.code,
+              ruleIndex: ids.indexOf(x.code),
+              level: x.level === 'fail' ? 'error' : x.level === 'warn' ? 'warning' : 'note',
+              message: {
+                text:
+                  (x.start !== undefined ? `${x.start.toFixed(2)} s to ${(x.end ?? x.start).toFixed(2)} s: ` : '') +
+                  x.message +
+                  ' Screening result, not a certification.',
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: {
+                      uri: sarifUri(r.media.source, baseDir),
+                    },
+                  },
+                },
+              ],
+              properties: { start: x.start, end: x.end, peakFlashesPerSecond: x.peakFlashesPerSecond, peakArea: x.peakArea },
+            })),
+          ),
+          ...notScreened.map((x) => ({
+            ruleId: 'not-screened',
+            ruleIndex: ids.length,
+            level: 'error',
+            message: { text: `${x.error} The input was not screened; no pass or fail is claimed.` },
             locations: [
               {
                 physicalLocation: {
-                  artifactLocation: {
-                    uri: /^[a-z]+:\/\//i.test(r.media.source)
-                      ? r.media.source
-                      : relative(baseDir, r.media.source)
-                          .split(sep)
-                          .map((part) => encodeURIComponent(part))
-                          .join('/'),
-                  },
+                  artifactLocation: { uri: sarifUri(x.source, baseDir) },
                 },
               },
             ],
-            properties: { start: x.start, end: x.end, peakFlashesPerSecond: x.peakFlashesPerSecond, peakArea: x.peakArea },
+            properties: { screened: false },
           })),
-        ),
+        ],
       },
     ],
   };

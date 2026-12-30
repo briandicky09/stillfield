@@ -353,3 +353,8 @@ in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, option
 second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
 grid, thresholds), `media` (source, fps, frames, duration, notes), `disclaimer`.
+
+One input writes one object and several inputs write an array in input order. An input that cannot be decoded at all
+cannot honestly use `Report`: there is no verdict and no screened part. Its entry is `NotScreened`,
+`schema: "stillfield/not-screened@1"`, with `tool`, `source` and `error` only. SARIF represents it as an error result
+with rule `not-screened`.

@@ -85,6 +85,11 @@ even if the other file passes. An incomplete screen without a failure in that fi
 `--strict` counts warnings on the input only. Reports carry `complete: false` and a warning whenever part of
 the content was not screened.
 
+One input writes one JSON object. Several inputs write an array with one entry for each input, in input order. A
+screened input has schema `stillfield/report@1`. An input that could not be screened at all has schema
+`stillfield/not-screened@1` with `source` and `error`. It has no `verdict`, `wcag231` or `complete` field, because no
+screen ran. SARIF writes the same input as an error result with rule `not-screened`.
+
 ### GitHub Action
 
 ```yaml
