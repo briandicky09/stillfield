@@ -195,6 +195,18 @@ test('a frame the browser never shows is counted in a warning', async (t) => {
   assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i).filter((i) => i !== 4));
 });
 
+test('unconfirmed repeated pictures become coverage doubts', async () => {
+  const file = await writeClip('pass-single-cut', '.mp4');
+  const f = await dropFile(file, undefined, `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', { value: undefined });
+  `);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.verdict, 'Warning', f.reasons);
+  assert.match(f.reasons, /could not confirm that \d+ frames came up after seeking/);
+});
+
 test('confirmed repeated pictures are not coverage doubts', async () => {
   const file = await writeClip('pass-single-cut', '.mp4');
   const f = await dropFile(file, undefined, 'window.VideoDecoder = undefined; window.VideoFrame = undefined;');
