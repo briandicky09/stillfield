@@ -222,7 +222,7 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   ffmpeg exits 0 on many truncated or damaged files and simply stops, so after decoding Stillfield compares the
   frames read with the frame count and length the file states (stream duration, Matroska DURATION tag, frame count
   over frame rate) and with ffmpeg's error messages. The end of what was read is the last frame's timestamp plus
-  its own duration (ffmpeg 5.0 and newer report it; otherwise one average frame), so a variable frame rate file
+  its own duration (ffmpeg 6.0 and newer report it; otherwise one average frame), so a variable frame rate file
   that holds its last frame for seconds is not short; when every stated frame was read there is no gap. Anything
   more than 0.5 s or half a second of frames short, or any decoder error, gives an `incomplete` warning. A
   fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut

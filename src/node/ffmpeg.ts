@@ -1,6 +1,6 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
-import { mp4LastSampleTiming } from './mp4-timing.ts';
+import { mp4HasFragments, mp4LastSampleTiming } from './mp4-timing.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
 
@@ -217,9 +217,11 @@ export interface DecodeStatus {
   cappedAt?: number;
   /**
    * End of the last frame read (its timestamp plus its own duration, from showinfo), or null when ffmpeg did not
-   * give the duration (ffmpeg before 5.0, or a frame without one).
+   * give the duration (ffmpeg before 6.0, or a frame without one).
    */
   lastEnd: number | null;
+  /** A fragmented MP4 can state the frame count of only the fragments that were read. */
+  fragmentedMp4?: boolean;
   /** ffmpeg exit code (null until it has exited). */
   exitCode: number | null;
   /** Decoder or demuxer errors ffmpeg reported (damaged or missing data). */
@@ -253,6 +255,33 @@ function inputMatrix(info: Probe, hdr: boolean): string {
   if (info.matrix) return '';
   if (hdr || info.primaries === 'bt2020') return ':in_color_matrix=bt2020';
   return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
+}
+
+/** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
+function lastPacketTiming(file: string, info: Probe): { start: number; pts: number; duration: number; packets: number } | null {
+  if (info.videoDuration === null) return null;
+  const r = spawnSync(bin('ffprobe'), [
+    '-v', 'error', '-select_streams', String(info.streamIndex),
+    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(file),
+  ], { encoding: 'utf8', maxBuffer: 16 << 20 });
+  if (r.status !== 0) return null;
+  let startPts = Infinity;
+  let lastPts = -Infinity;
+  let duration = 0;
+  let packets = 0;
+  for (const line of (r.stdout ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    packets++;
+    const [pts, hold] = line.split(',').map(Number.parseFloat);
+    if (Number.isFinite(pts)) {
+      if (pts < startPts) startPts = pts;
+      if (pts > lastPts) {
+        lastPts = pts;
+        duration = hold > 0 ? hold : 0;
+      }
+    }
+  }
+  return Number.isFinite(startPts) && Number.isFinite(lastPts) && duration > 0 ? { start: startPts, pts: lastPts, duration, packets } : null;
 }
 
 /**
@@ -375,6 +404,9 @@ export async function* decodeVideo(
   if (startError && index === 0) throw notStarted(startError);
   if (code !== 0 && index === 0) throw new Error(`ffmpeg could not decode ${file}: ${errTail}`);
   if (code !== 0) status.errors.push(`ffmpeg stopped with exit code ${code}: ${errTail.trim()}`);
+  if (info.movDuration !== undefined && status.lastEnd === null && mp4HasFragments(file)) {
+    status.fragmentedMp4 = true;
+  }
   // Older ffmpeg MOV/MP4 demuxers can shorten or clamp the last packet's duration on tracks with
   // edit lists (start offsets) or fragmented MP4s. When decoding finished cleanly and every sample
   // in the container was read, use the last sample's declared duration from stts/trun instead.
@@ -387,6 +419,23 @@ export async function* decodeVideo(
       const containerEnd = Math.min(status.lastT + timing.lastDuration, info.movDuration);
       if (status.lastEnd === null || containerEnd > status.lastEnd) {
         status.lastEnd = containerEnd;
+      }
+    }
+  }
+  if (code === 0 && status.errors.length === 0 && index > 0 &&
+      info.movDuration === undefined && info.videoDuration !== null &&
+      (status.lastEnd === null || status.lastEnd + 1e-6 < info.videoDuration)) {
+    const version = ffmpegVersion();
+    if (version && version[0] < 7) {
+      const timing = lastPacketTiming(file, info);
+      if (timing && timing.packets === index) {
+        const end = timing.start + info.videoDuration;
+        if (timing.pts + timing.duration >= end - 0.001) {
+          const containerEnd = Math.min(status.lastT + timing.duration, info.videoDuration);
+          if (status.lastEnd === null || containerEnd > status.lastEnd) {
+            status.lastEnd = containerEnd;
+          }
+        }
       }
     }
   }

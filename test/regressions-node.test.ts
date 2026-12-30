@@ -53,6 +53,40 @@ test('--red-floor changes detection of dark red flashes in a video', () => {
   assert.equal(after.general.maxFlashesPerSecond, 0);
 });
 
+function writeHeldLastFrameMkv(file: string): boolean {
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=s=64x64:r=30', '-frames:v', '6',
+    '-vf', 'setpts=N+floor(N/2)*8', ...passthroughArgs(), '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p',
+    '-bsf:v', "setts=duration='if(eq(N\\,5)\\,DURATION*60\\,DURATION)'", file], { encoding: 'utf8' });
+  if (r.status !== 0) return false;
+  const p = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,duration_time',
+    '-of', 'csv=p=0', file], { encoding: 'utf8' });
+  if (p.status !== 0) return false;
+  const rows = p.stdout.trim().split('\n').filter(Boolean);
+  const last = rows.at(-1)?.split(',').map(Number);
+  return !!last && last[1] >= 1.9;
+}
+
+test('a Matroska video that holds its last frame is read in full by older ffmpeg', (t) => {
+  const input = join(OUT, 'held-last-frame.mkv');
+  if (!writeHeldLastFrameMkv(input)) {
+    t.skip('this ffmpeg did not write the final Matroska block duration');
+    return;
+  }
+  const r = runCli([input, '--json']);
+  assert.equal(r.code, 0, r.stderr + r.stdout.slice(0, 400));
+  const rep = JSON.parse(r.stdout);
+  assert.equal(rep.complete, true, codes(rep));
+  assert.ok(Math.abs(rep.media.duration - 2.7) < 0.02, `duration ${rep.media.duration}`);
+
+  const cut = join(OUT, 'held-last-frame-cut.mkv');
+  const buf = readFileSync(input);
+  writeFileSync(cut, buf.subarray(0, Math.floor(buf.length / 2)));
+  const c = runCli([cut, '--json']);
+  assert.equal(c.code, 2, c.stdout.slice(0, 300) + c.stderr);
+  const cutReport = JSON.parse(c.stdout);
+  assert.ok((Array.isArray(cutReport) && cutReport.length === 0) || cutReport.complete === false);
+});
+
 test('a variable frame rate video that holds its last frame for 4 s is read in full, not truncated', () => {
   // 60 frames at 30 fps, then the last frame's own duration set to 4 s (as screen recorders write a final hold)
   const cfr = join(OUT, 'vfr-base.mp4');
