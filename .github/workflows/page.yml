@@ -1,0 +1,101 @@
+# Puts the page of the release marked as latest on the branch gh-pages, and checks the live page against it.
+name: Page
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: page
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      # The release GitHub marks as latest, also when another one was published just now.
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm run build:web
+      - run: mkdir page && cp -R web/index.html web/styles.css web/favicon.svg web/fonts web/assets page/
+      - name: Check that the preview card is there
+        run: grep -q 'og:image' page/index.html
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: page
+          path: page
+          include-hidden-files: true
+          retention-days: 1
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          persist-credentials: true
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: page
+          path: ${{ runner.temp }}/page
+      # docs/ and .nojekyll belong to this branch, everything else comes from the build.
+      - name: Commit the page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          # The build must not bring its own git settings to the push.
+          rm -rf "$RUNNER_TEMP/page/.git"
+          git ls-files -z -- ':!docs' ':!.nojekyll' | xargs -0 rm -f --
+          cp -R "$RUNNER_TEMP/page/." .
+          git add -A
+          if git diff --cached --quiet; then echo "The page is $TAG already."; exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -qm "Build of $TAG"
+          git push origin HEAD:gh-pages
+          # A push with this token does not start a page build by itself.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+      - name: Compare the live page
+        env:
+          PAGE: https://aariv.xyz/stillfield
+        run: |
+          for try in $(seq 1 30); do
+            same=true
+            while IFS= read -r -d '' file; do
+              if ! curl -fsS "$PAGE/$file?$GITHUB_RUN_ID-$try" | cmp -s - "$file"; then
+                echo "Not the same yet: $file"
+                same=false
+                break
+              fi
+            done < <(git ls-files -z -- ':!.nojekyll')
+            if [ "$same" = true ]; then echo 'The live page is the same as the build.'; exit 0; fi
+            sleep 20
+          done
+          exit 1
