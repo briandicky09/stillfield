@@ -185,6 +185,22 @@ const samePixels = (a: Uint8ClampedArray, b: Uint8ClampedArray): boolean => {
   return true;
 };
 
+/** Pixels sampled evenly over a picture, capped so a long still film does not cost a full copy for every frame. */
+const MARK_POINTS = 1024;
+const markStep = (length: number) => Math.max(1, Math.floor((length / 4) / MARK_POINTS));
+const markLength = (length: number) => Math.ceil((length / 4) / markStep(length)) * 4;
+const markPixels = (data: Uint8ClampedArray, mark: Uint8ClampedArray): void => {
+  const pixels = data.length / 4;
+  const step = markStep(data.length);
+  for (let at = 0, out = 0; at < pixels; at += step, out += 4) {
+    const p = at * 4;
+    mark[out] = data[p];
+    mark[out + 1] = data[p + 1];
+    mark[out + 2] = data[p + 2];
+    mark[out + 3] = data[p + 3];
+  }
+};
+
 /** What the page says about a file whose own metadata points past its end: firm when its tables or segment index prove it, narrow when only a box header does. */
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
@@ -484,6 +500,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         // what it can miss, and a browser that names its pictures is checked by those names.
         const needsPictureCheck = !!(rate && rate.maxFps <= fps * 1.001);
         let beforePicture: Uint8ClampedArray | null = null;
+        let pictureMark: Uint8ClampedArray | null = null;
         // One proved advance into an unchanged picture speaks for the rest of that run of identical pictures.
         let repeatConfirmed = false;
         let doubtful = 0;
@@ -568,7 +585,14 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           if (!sent) shownFrom = target;
           let img = ctx.getImageData(0, 0, fw, fh);
           const unproven = !(reader?.named && found);
-          const repeated = !!(unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture));
+          let repeated = false;
+          if (unproven && needsPictureCheck) {
+            const length = markLength(img.data.length);
+            if (!beforePicture || beforePicture.length !== length) beforePicture = new Uint8ClampedArray(length);
+            if (!pictureMark || pictureMark.length !== length) pictureMark = new Uint8ClampedArray(length);
+            markPixels(img.data, pictureMark);
+            repeated = !!(sourceWasVideo && samePixels(pictureMark, beforePicture));
+          }
           if (repeated && !repeatConfirmed) {
             const frameStart = shot?.start ?? t;
             const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
@@ -582,16 +606,15 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             ctx.fillRect(0, 0, fw, fh);
             ctx.drawImage(v, 0, 0, fw, fh);
             img = ctx.getImageData(0, 0, fw, fh);
-            const stillSame = samePixels(img.data, beforePicture!);
+            markPixels(img.data, pictureMark!);
+            const stillSame = samePixels(pictureMark!, beforePicture!);
             if (!confirmed && stillSame) doubtful++;
             repeatConfirmed = confirmed && stillSame;
             if (confirmed) presentationMisses = 0;
             else if (usePresentationClock && ++presentationMisses >= 3) usePresentationClock = false;
           } else if (!repeated) repeatConfirmed = false;
-          if (unproven && needsPictureCheck) {
-            if (!beforePicture) beforePicture = new Uint8ClampedArray(img.data.length);
-            beforePicture.set(img.data);
-          } else beforePicture = null;
+          if (unproven && needsPictureCheck) beforePicture!.set(pictureMark!);
+          else beforePicture = null;
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
