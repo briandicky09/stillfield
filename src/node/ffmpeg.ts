@@ -255,7 +255,8 @@ function inputMatrix(info: Probe, hdr: boolean): string {
   return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
 }
 
-function lastPacketTiming(file: string, info: Probe): { start: number; pts: number; duration: number } | null {
+/** The first and last packet times of a video that is not an MP4 file, and how many packets it has. */
+function lastPacketTiming(file: string, info: Probe): { start: number; pts: number; duration: number; packets: number } | null {
   if (info.videoDuration === null) return null;
   const r = spawnSync(bin('ffprobe'), [
     '-v', 'error', '-select_streams', String(info.streamIndex),
@@ -265,9 +266,12 @@ function lastPacketTiming(file: string, info: Probe): { start: number; pts: numb
   let startPts = Infinity;
   let lastPts = -Infinity;
   let duration = 0;
+  let packets = 0;
   for (const line of (r.stdout ?? '').split('\n')) {
-    const [pts, hold] = line.split(',').map(Number);
-    if (line && Number.isFinite(pts)) {
+    if (!line.trim()) continue;
+    packets++;
+    const [pts, hold] = line.split(',').map(Number.parseFloat);
+    if (Number.isFinite(pts)) {
       if (pts < startPts) startPts = pts;
       if (pts > lastPts) {
         lastPts = pts;
@@ -275,7 +279,7 @@ function lastPacketTiming(file: string, info: Probe): { start: number; pts: numb
       }
     }
   }
-  return Number.isFinite(startPts) && Number.isFinite(lastPts) && duration > 0 ? { start: startPts, pts: lastPts, duration } : null;
+  return Number.isFinite(startPts) && Number.isFinite(lastPts) && duration > 0 ? { start: startPts, pts: lastPts, duration, packets } : null;
 }
 
 /**
@@ -419,7 +423,7 @@ export async function* decodeVideo(
     const version = ffmpegVersion();
     if (version && version[0] < 7) {
       const timing = lastPacketTiming(file, info);
-      if (timing) {
+      if (timing && timing.packets === index) {
         const end = timing.start + info.videoDuration;
         if (timing.pts + timing.duration >= end - 0.001) {
           const containerEnd = Math.min(status.lastT + timing.duration, info.videoDuration);
