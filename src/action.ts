@@ -140,7 +140,10 @@ async function screenFromCommit(file: string, sha: string, options: Parameters<t
     if (destination === root || !destination.startsWith(root + sep)) throw new Error(`unsafe media path ${file}`);
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, r.stdout);
-    const report = await screen(destination, options);
+    const report = await screen(destination, options).catch((e: unknown) => {
+      // The results name the file of the repository, not the copy in the temporary folder.
+      throw new Error((e instanceof Error ? e.message : String(e)).replaceAll(destination, file));
+    });
     report.media.source = file;
     return report;
   } finally {
