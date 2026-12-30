@@ -156,7 +156,11 @@ export class FrameReader {
     const shots: Shot[] = [];
     for (let frame = 0; frame < count; frame++) {
       const t = this.start(frame);
-      const next = frame + 1 < count ? this.start(frame + 1) : t + hold;
+      const next = frame + 1 < count
+        ? this.start(frame + 1)
+        : this.frames.holdEnd !== undefined && this.frames.holdEnd > t + SAME
+          ? this.frames.holdEnd
+          : t + hold;
       if (t < -SLACK || next - t < SAME) continue;
       if (this.whole ? t > this.end + SLACK : t >= this.end) break;
       if (shots.length === MAX_FRAMES) return null;
@@ -174,6 +178,7 @@ export class FrameReader {
     const finish = (frame: number) => {
       if (frame + 1 < this.frames.at.length) return this.start(frame + 1);
       const start = this.start(frame);
+      if (this.frames.holdEnd !== undefined && this.frames.holdEnd > start + SAME) return this.frames.holdEnd;
       if (this.frames.end !== undefined && this.frames.end > start + SAME) return this.frames.end;
       return start + (frame > 0 ? start - this.start(frame - 1) : 1 / fps);
     };
