@@ -195,8 +195,12 @@ test('a frame the browser never shows is counted in a warning', async (t) => {
   assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i).filter((i) => i !== 4));
 });
 
-test('unconfirmed repeated pictures become coverage doubts', async () => {
-  const file = await writeClip('pass-single-cut', '.mp4');
+test('unconfirmed repeated pictures become coverage doubts', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-still-doubt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'white.mp4');
+  const enc = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:r=8', '-t', '2', ...plain(1000), file], { encoding: 'utf8' });
+  assert.equal(enc.status, 0, enc.stderr);
   const f = await dropFile(file, undefined, `
     window.VideoDecoder = undefined;
     window.VideoFrame = undefined;
@@ -205,6 +209,8 @@ test('unconfirmed repeated pictures become coverage doubts', async () => {
   assert.deepEqual(f.errors, []);
   assert.equal(f.verdict, 'Warning', f.reasons);
   assert.match(f.reasons, /could not confirm that \d+ frames came up after seeking/);
+  assert.match(f.reasons, /Sampled at 8\.0 fps, under 20 fps/);
+  assert.doesNotMatch(f.reasons, /every frame was screened/);
 });
 
 test('confirmed repeated pictures are not coverage doubts', async () => {
