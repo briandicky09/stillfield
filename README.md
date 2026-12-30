@@ -220,7 +220,7 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   and WebKit do not say which frame they show; there it warns when the frame rate is unknown or, at its fastest, above
   60 fps or above the typical rate. When such a browser shows the same picture twice in a row, the page waits for the
   new frame and reads it again, so a mostly still film takes longer there, and it pauses while its tab is hidden. If the
-  browser can say when a new frame is up but does not, a warning counts those frames.
+  file lists its frames and the browser can say when a new one is up but does not, a warning counts those frames.
   It samples at an even rate, up to 60 fps, when the file does not list its frames,
   when it has too many, or when you choose a rate. A longer video gets a warning too. The command line reads every
   frame with its own timestamps.
