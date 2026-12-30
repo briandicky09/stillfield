@@ -481,6 +481,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             signal.throwIfAborted();
             await Promise.race([
               new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+              // A hidden tab has no animation frames.
+              new Promise<void>((resolve) => setTimeout(resolve, 100)),
               new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
             ]);
             return 'no-clock';
@@ -510,18 +512,16 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           const title = $('busy-title').textContent;
           $('busy-title').textContent = 'Waiting until this tab is in front';
           await new Promise<void>((resolve, reject) => {
-            const change = () => {
-              if (document.hidden) return;
+            const done = () => {
               document.removeEventListener('visibilitychange', change);
-              resolve();
+              signal.removeEventListener('abort', stop);
+              $('busy-title').textContent = title;
             };
+            const change = () => { if (!document.hidden) { done(); resolve(); } };
+            const stop = () => { done(); reject(signal.reason); };
             document.addEventListener('visibilitychange', change);
-            signal.addEventListener('abort', () => {
-              document.removeEventListener('visibilitychange', change);
-              reject(signal.reason);
-            }, { once: true });
+            signal.addEventListener('abort', stop);
           });
-          $('busy-title').textContent = title;
           return true;
         };
         // Doubtful repeats matter only where the page would otherwise call every frame read. Sampling already says
@@ -626,7 +626,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
                 await (reader && shot ? reader.show(target, shot.frame) : seekTo(target));
               }
               outcome = await waitForPresentation(frameStart, frameEnd, seekSnapshot);
-            } while (outcome === 'unconfirmed' && document.hidden);
+            } while (outcome !== 'confirmed' && document.hidden);
             if (signal.aborted) return;
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);

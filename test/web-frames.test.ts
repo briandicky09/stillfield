@@ -373,27 +373,10 @@ test('a hidden tab pauses the check of repeated pictures', async (t) => {
   const file = join(root, 'white.mp4');
   const enc = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:r=30', '-t', '1', ...plain(1000), file], { encoding: 'utf8' });
   assert.equal(enc.status, 0, enc.stderr);
-  const f = await dropFile(file, undefined, `
-    window.VideoDecoder = undefined;
-    window.VideoFrame = undefined;
-    let hidden = false;
-    let hiddenOnce = false;
-    Object.defineProperty(Document.prototype, 'hidden', { get: () => hidden });
+  // The tab is hidden before a repeated picture is read, or, without presentation callbacks, while the page waits for one.
+  const beforeRead = `
     const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
-    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
-      ...time,
-      set(t) {
-        time.set.call(this, t);
-        if (t < 0.4 || hiddenOnce) return;
-        hidden = hiddenOnce = true;
-        setTimeout(() => {
-          const title = document.getElementById('busy-title').textContent;
-          hidden = false;
-          document.dispatchEvent(new Event('visibilitychange'));
-          if (title !== 'Waiting until this tab is in front') throw new Error('The page did not say that it waits: ' + title);
-        }, 1500);
-      },
-    });
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...time, set(t) { time.set.call(this, t); if (t >= 0.4) hide(); } });
     // A browser presents nothing while the tab is hidden.
     const frameCallback = HTMLVideoElement.prototype.requestVideoFrameCallback;
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
@@ -402,10 +385,39 @@ test('a hidden tab pauses the check of repeated pictures', async (t) => {
         else callback(now, metadata);
       });
     };
-  `, 30000);
-  assert.deepEqual(f.errors, []);
-  assert.equal(f.verdict, 'Pass', f.reasons);
-  assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
+  `;
+  const whileWaiting = `
+    Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', { value: undefined });
+    const ask = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => {
+      if (document.querySelector('#busy:not([hidden])')) hide();
+      const step = (now) => { if (hidden) ask(step); else callback(now); };
+      return ask(step);
+    };
+  `;
+  for (const init of [beforeRead, whileWaiting]) {
+    const f = await dropFile(file, undefined, `
+      window.VideoDecoder = undefined;
+      window.VideoFrame = undefined;
+      let hidden = false;
+      let hiddenOnce = false;
+      Object.defineProperty(Document.prototype, 'hidden', { get: () => hidden });
+      const hide = () => {
+        if (hiddenOnce) return;
+        hidden = hiddenOnce = true;
+        setTimeout(() => {
+          const title = document.getElementById('busy-title').textContent;
+          hidden = false;
+          document.dispatchEvent(new Event('visibilitychange'));
+          if (title !== 'Waiting until this tab is in front') throw new Error('The page did not say that it waits: ' + title);
+        }, 1500);
+      };
+      ${init}
+    `, 30000);
+    assert.deepEqual(f.errors, []);
+    assert.equal(f.verdict, 'Pass', f.reasons);
+    assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
+  }
 });
 
 test('repeated samples are not doubted when the times of the frames are not known', async (t) => {
