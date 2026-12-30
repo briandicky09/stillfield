@@ -255,6 +255,29 @@ function inputMatrix(info: Probe, hdr: boolean): string {
   return info.primaries === 'bt709' || Math.min(info.width, info.height) >= 720 ? ':in_color_matrix=bt709' : '';
 }
 
+function lastPacketTiming(file: string, info: Probe): { start: number; pts: number; duration: number } | null {
+  if (info.videoDuration === null) return null;
+  const r = spawnSync(bin('ffprobe'), [
+    '-v', 'error', '-select_streams', String(info.streamIndex),
+    '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', localPath(file),
+  ], { encoding: 'utf8', maxBuffer: 16 << 20 });
+  if (r.status !== 0) return null;
+  let startPts = Infinity;
+  let lastPts = -Infinity;
+  let duration = 0;
+  for (const line of (r.stdout ?? '').split('\n')) {
+    const [pts, hold] = line.split(',').map(Number);
+    if (line && Number.isFinite(pts)) {
+      if (pts < startPts) startPts = pts;
+      if (pts > lastPts) {
+        lastPts = pts;
+        duration = hold > 0 ? hold : 0;
+      }
+    }
+  }
+  return Number.isFinite(startPts) && Number.isFinite(lastPts) && duration > 0 ? { start: startPts, pts: lastPts, duration } : null;
+}
+
 /**
  * Decodes a video to 8 bit sRGB frames at `width` x `height` with presentation timestamps (seconds, from showinfo).
  * Frames keep their own timing (variable frame rate is preserved). With `reuse` one buffer is rewritten for every
@@ -387,6 +410,23 @@ export async function* decodeVideo(
       const containerEnd = Math.min(status.lastT + timing.lastDuration, info.movDuration);
       if (status.lastEnd === null || containerEnd > status.lastEnd) {
         status.lastEnd = containerEnd;
+      }
+    }
+  }
+  if (code === 0 && status.errors.length === 0 && index > 0 &&
+      info.movDuration === undefined && info.videoDuration !== null &&
+      (status.lastEnd === null || status.lastEnd + 1e-6 < info.videoDuration)) {
+    const version = ffmpegVersion();
+    if (version && version[0] < 7) {
+      const timing = lastPacketTiming(file, info);
+      if (timing) {
+        const end = timing.start + info.videoDuration;
+        if (timing.pts + timing.duration >= end - 0.001) {
+          const containerEnd = Math.min(status.lastT + timing.duration, info.videoDuration);
+          if (status.lastEnd === null || containerEnd > status.lastEnd) {
+            status.lastEnd = containerEnd;
+          }
+        }
       }
     }
   }
