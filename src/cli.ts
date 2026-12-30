@@ -11,6 +11,7 @@ import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
 import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
+import { parseCrop } from './node/crop.ts';
 import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
 const HELP = `stillfield ${VERSION}
@@ -30,6 +31,8 @@ Options
   --timeline             include the per frame timeline in JSON output
   --display <WxH>        size the content is shown at, CSS px; or native, fullscreen, auto (default auto:
                          video full screen at 1024x768, GIFs and images at their own size, pages 1024x768)
+  --crop <part>          screen only part of a file as the whole picture: 9:16 for a centred crop of that shape,
+                         or WIDTHxHEIGHT+X+Y in pixels of the shown picture (not pages, not with --fix)
   --area <rule>          wcag (default, 25% of any 341x256 field), understanding (87,296 CSS px), frame (25% of frame)
   --fix                  write a reduced flash version (video or GIF) and screen the written file again
   --fix-out <file>       where --fix writes it (default <name>.reduced.mp4 or .gif next to the input; one input only)
@@ -94,6 +97,7 @@ async function main(argv: string[]): Promise<number> {
       timeline: { type: 'boolean' },
       display: { type: 'string' },
       viewport: { type: 'string' },
+      crop: { type: 'string' },
       area: { type: 'string' },
       fix: { type: 'boolean' },
       'fix-out': { type: 'string' },
@@ -133,6 +137,11 @@ async function main(argv: string[]): Promise<number> {
   }
   const area = (values.area ?? 'wcag') as AreaRule;
   if (!['wcag', 'understanding', 'frame'].includes(area)) throw new Error(`--area must be wcag, understanding or frame`);
+  const crop = values.crop === undefined ? undefined : parseCrop(values.crop);
+  if (crop && values.fix) throw new Error('--crop cannot be used with --fix; crop a copy first, then repair that file');
+  if (crop && inputs.some((input) => isUrl(input) || /\.html?$/i.test(input))) {
+    throw new Error('--crop works on video, GIF and PNG files, not pages');
+  }
   if (fixOut !== undefined && !values.fix) throw new Error('--fix-out only names the file; add --fix to write it');
   if (values.fix && fixOut && inputs.length > 1) {
     throw new Error('--fix-out names one file; with several inputs leave it out (each gets <name>.reduced next to it)');
@@ -197,6 +206,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const opts = {
     display: parseDisplay(values.display ?? values.viewport),
+    crop,
     areaRule: area,
     fps: num('fps', values.fps, true),
     duration: num('duration', values.duration, true),
@@ -298,7 +308,8 @@ function strip(r: Report, timeline?: boolean): Report {
 
 function quietLine(r: Report, loop: boolean): string {
   const once = !loop && r.media.kind === 'gif' && r.media.frames > 1;
-  return `${r.verdict.toUpperCase()} ${r.media.source}${once ? ' (screened once)' : ''}`;
+  const crop = r.settings.crop ? ` (crop ${r.settings.crop.width}x${r.settings.crop.height} at ${r.settings.crop.x},${r.settings.crop.y} only)` : '';
+  return `${r.verdict.toUpperCase()} ${r.media.source}${once ? ' (screened once)' : ''}${crop}`;
 }
 
 // A pipe can still have a large JSON report queued when main returns.

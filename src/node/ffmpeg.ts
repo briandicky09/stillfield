@@ -1,6 +1,7 @@
 // Thin wrappers around the system ffmpeg and ffprobe (run as separate programs; nothing is linked).
 import { spawn, spawnSync } from 'node:child_process';
 import { mp4HasFragments, mp4LastSampleTiming } from './mp4-timing.ts';
+import type { CropInfo } from '../core/types.ts';
 import { flatten, srgbConverter } from './pixels.ts';
 import { timedRgbFrameHeader, timedRgbHeader, TICKS_PER_SECOND } from './timed-rgb.ts';
 
@@ -293,7 +294,7 @@ export async function* decodeVideo(
   file: string,
   width: number,
   height: number,
-  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number]; reuse?: boolean },
+  opts: { info: Probe; maxSeconds?: number; status?: DecodeStatus; background?: [number, number, number]; reuse?: boolean; crop?: CropInfo },
 ): AsyncGenerator<DecodedFrame> {
   requireFfmpeg();
   const status = opts.status ?? { frames: 0, lastT: 0, lastEnd: null, exitCode: null, errors: [] };
@@ -307,9 +308,15 @@ export async function* decodeVideo(
   const vpx = info.alpha && /^vp[89]$/.test(info.codec) ? vpxDecoder(info.codec) : null;
   if (vpx) args.push('-c:v', vpx);
   args.push('-i', file);
+  const matrix = inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer));
+  // A crop is named in the picture as shown: rotation and non square pixels are normalised first, then the
+  // rectangle is cut exactly (odd positions included) and only that part is scaled to the size being screened.
+  const filters = opts.crop
+    ? `scale=${info.width}:${info.height}:flags=area${matrix},crop=w=${opts.crop.width}:h=${opts.crop.height}:x=${opts.crop.x}:y=${opts.crop.y}:exact=1,scale=${width}:${height}:flags=area${matrix},showinfo=checksum=0`
+    : `scale=${width}:${height}:flags=area${matrix},showinfo=checksum=0`;
   args.push(
     '-map', `0:${info.streamIndex}`,
-    '-vf', `scale=${width}:${height}:flags=area${inputMatrix(info, /^(?:smpte2084|arib-std-b67)$/.test(info.transfer))},showinfo=checksum=0`,
+    '-vf', filters,
     ...passthroughArgs(),
     '-f', 'rawvideo', '-pix_fmt', format, 'pipe:1',
   );

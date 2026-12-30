@@ -3,15 +3,19 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import { damagedGifCountMessage, GifDecoder, GifPlayback, gifPlaybackLoops } from '../core/gif.ts';
-import type { MediaInfo, Reason } from '../core/types.ts';
+import type { CropInfo, MediaInfo, Reason } from '../core/types.ts';
 import { decodeVideo, probe, vpxDecoder } from './ffmpeg.ts';
 import type { DecodeStatus } from './ffmpeg.ts';
+import { cropNote, cropPixels, resolveCrop } from './crop.ts';
+import type { CropSpec } from './crop.ts';
 import { flatten, HDR_WHITE_NITS } from './pixels.ts';
 
 export type DisplaySpec = 'auto' | 'native' | 'fullscreen' | { width: number; height: number };
 
 export interface OpenOptions {
   display?: DisplaySpec;
+  /** Part of a file to screen as the whole picture (never pages). */
+  crop?: CropSpec;
   /** Frame rate for PNG sequences and web pages. */
   fps?: number;
   /** Seconds to record a web page. */
@@ -56,6 +60,8 @@ export interface Source {
   reasons?: import('../core/types.ts').Reason[];
   /** HDR video: its frames carry `steps` as well, for the BT.1702 rule on bright flashes. */
   hdr?: boolean;
+  /** The rectangle of the complete shown picture that was screened. */
+  crop?: CropInfo;
   /** True when any shown pixel in the source was transparent (GIF); complete after the frames have been consumed. */
   transparent?: boolean;
   frames: AsyncIterable<{ data: Uint8Array; t: number; steps?: Float32Array }>;
@@ -125,20 +131,24 @@ export async function openSource(input: string, opts: OpenOptions = {}): Promise
   const display = opts.display ?? 'auto';
   if (!isUrl(input)) refuseLfsPointer(input);
   if (isUrl(input) || /\.html?$/i.test(input)) {
+    if (opts.crop) throw new Error('--crop works on video, GIF and PNG files, not pages');
     const { openUrl } = await import('./url.ts');
     return openUrl(input, opts);
   }
   const st = statSync(input);
-  if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
+  if (st.isDirectory()) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
   const ext = extname(input).toLowerCase();
   if (ext === '.gif') return openGif(input, display, opts);
-  if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds);
+  if (IMAGE_EXT.has(ext)) return openPngSequence(input, display, opts.fps ?? 30, opts.background, opts.maxSeconds, opts.crop);
   return openVideo(input, display, opts);
 }
 
 async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions): Promise<Source> {
   const info = probe(file);
-  const d = resolveDisplay(display, info.width, info.height, 'video');
+  const crop = opts.crop ? resolveCrop(opts.crop, info.width, info.height) : undefined;
+  const contentWidth = crop?.width ?? info.width;
+  const contentHeight = crop?.height ?? info.height;
+  const d = resolveDisplay(display, contentWidth, contentHeight, 'video');
   // decode straight at the display size (even numbers keep every pixel format happy)
   const width = Math.max(2, Math.round(d.width / 2) * 2);
   const height = Math.max(2, Math.round(d.height / 2) * 2);
@@ -155,6 +165,7 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
   if (info.pixelAspect !== 1) notes.push(`The video's pixels are not square; it was screened in the shape it is shown in (${info.width} x ${info.height}).`);
   if (info.interlaced) notes.push('Interlaced video, screened frame by frame. A flash that changes with every field looks like steady stripes in the frames and is not seen.');
   if (info.videoStreams > 1) notes.push(`The file holds ${info.videoStreams} video tracks; only the one that players show first was screened.`);
+  if (crop) notes.push(cropNote(crop));
   notes.push('Decoded by ffmpeg and treated as sRGB.');
   const reasons: Reason[] = [];
   if (info.alpha && /^vp[89]$/.test(info.codec) && !vpxDecoder(info.codec)) {
@@ -185,8 +196,9 @@ async function openVideo(file: string, display: DisplaySpec, opts: OpenOptions):
     status,
     reasons,
     hdr,
+    crop,
     frames: (async function* () {
-      yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames });
+      yield* decodeVideo(file, width, height, { maxSeconds: opts.maxSeconds, info, status, background: opts.background, reuse: opts.reuseVideoFrames, crop });
       if (status.transparent) notes.push(transparentNote('The video has', opts.background));
     })(),
   };
@@ -201,7 +213,10 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   const playback = new GifPlayback(new GifDecoder(readFileSync(file), { background: opts.background }));
   const gif = playback;
   const cached = playback.usesCache;
-  const d = resolveDisplay(display, gif.width, gif.height, 'gif');
+  const crop = opts.crop ? resolveCrop(opts.crop, gif.width, gif.height) : undefined;
+  const contentWidth = crop?.width ?? gif.width;
+  const contentHeight = crop?.height ?? gif.height;
+  const d = resolveDisplay(display, contentWidth, contentHeight, 'gif');
   const loop = opts.loop ?? true;
   const total = gif.delays.reduce((a, b) => a + b, 0);
   // loopGifFrames adds an end marker for callers without explicit hold times; playback itself has no such frame.
@@ -218,6 +233,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   if (gif.delayClamped) {
     notes.push('Some frame delays were 0 or 0.01 s; screened at 0.1 s as browsers play them. Other players may show them faster.');
   }
+  if (crop) notes.push(cropNote(crop));
   const reasons: Reason[] = [];
   if (opts.maxSeconds !== undefined) {
     reasons.push({
@@ -247,7 +263,7 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
     for (let l = 0; l < playLoops; l++) {
       let i = 0;
       for (const data of playback.frames(state, { reuse: opts.reuseGifFrames === true })) {
-        yield { data, t };
+        yield { data: crop ? cropPixels(data, gif.width, crop, 4) : data, t };
         t += gif.delays[i++];
       }
     }
@@ -263,15 +279,17 @@ function openGif(file: string, display: DisplaySpec, opts: OpenOptions): Source 
   return {
     kind: 'gif',
     source: file,
-    width: gif.width,
-    height: gif.height,
+    width: contentWidth,
+    height: contentHeight,
     format: 'rgba',
     display: d,
     fps,
     endTime,
+    mediaSize: crop ? { width: gif.width, height: gif.height } : undefined,
     notes,
     sampled: false,
     reasons,
+    crop,
     get transparent() { return transparent; },
     frames,
   };
@@ -313,15 +331,19 @@ export function pngFiles(path: string): string[] {
   return readdirSync(path).filter((f) => IMAGE_EXT.has(extname(f).toLowerCase())).map((f) => join(path, f));
 }
 
-function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number): Source {
+function openPngSequence(path: string, display: DisplaySpec, fps: number, background?: [number, number, number], maxSeconds?: number, cropSpec?: CropSpec): Source {
   const files = statSync(path).isDirectory()
     ? pngFiles(path).sort(naturalSort)
     : [path];
   if (!files.length) throw new Error(`no .png files in ${path}`);
   const first = readPng(files[0]);
-  const d = resolveDisplay(display, first.width, first.height, 'images');
+  const crop = cropSpec ? resolveCrop(cropSpec, first.width, first.height) : undefined;
+  const contentWidth = crop?.width ?? first.width;
+  const contentHeight = crop?.height ?? first.height;
+  const d = resolveDisplay(display, contentWidth, contentHeight, 'images');
   const bg = background ?? [255, 255, 255];
   const notes = [`${files.length} PNG file${files.length === 1 ? '' : 's'} at ${fps} fps.`];
+  if (crop) notes.push(cropNote(crop));
   const reasons: Reason[] = [];
   if (maxSeconds !== undefined) {
     reasons.push({
@@ -342,20 +364,22 @@ function openPngSequence(path: string, display: DisplaySpec, fps: number, backgr
         noted = true;
         notes.push(transparentNote('The PNG files have', background));
       }
-      yield { data: f.rgb, t: i / fps };
+      yield { data: crop ? cropPixels(f.rgb, first.width, crop, 3) : f.rgb, t: i / fps };
     }
   })();
   return {
     kind: 'images',
     source: path,
-    width: first.width,
-    height: first.height,
+    width: contentWidth,
+    height: contentHeight,
     format: 'rgb',
     display: d,
     fps,
+    mediaSize: crop ? { width: first.width, height: first.height } : undefined,
     notes,
     sampled: false,
     reasons,
+    crop,
     frames,
   };
 }
