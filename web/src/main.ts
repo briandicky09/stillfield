@@ -619,8 +619,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
             let outcome: PresentationOutcome;
             do {
-              // What was sought while the tab was hidden is sought again when it is in front.
-              if (await untilVisible()) await (reader && shot ? reader.show(target, shot.frame) : seekTo(target));
+              // What was sought while the tab was hidden is sought again when it is in front, from another frame:
+              // a browser need not present the same one twice.
+              if (await untilVisible()) {
+                await seekTo(0);
+                await (reader && shot ? reader.show(target, shot.frame) : seekTo(target));
+              }
               outcome = await waitForPresentation(frameStart, frameEnd, seekSnapshot);
             } while (outcome === 'unconfirmed' && document.hidden);
             if (signal.aborted) return;
