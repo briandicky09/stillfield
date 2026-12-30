@@ -452,14 +452,20 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         }
         let usePresentationClock = !!frameCallbackVideo.requestVideoFrameCallback;
         let presentationMisses = 0;
-        const waitForPresentation = async (frameStart: number): Promise<boolean> => {
+        // The presentation stamp belongs to the frame it names. Some browsers give the frame's exact start, some the
+        // position it was sought to (the middle here). Both are inside that frame, while the frame before is outside it.
+        // Two milliseconds backwards are for clocks rounded to whole milliseconds; at 60 fps or less that cannot reach
+        // the frame before.
+        const presentationMatches = (time: number | null, frameStart: number, frameEnd: number) =>
+          time !== null && time + 0.002 >= frameStart && time < frameEnd;
+        const waitForPresentation = async (frameStart: number, frameEnd: number): Promise<boolean> => {
           if (!usePresentationClock || !frameCallbackVideo.requestVideoFrameCallback) {
             await new Promise((r) => setTimeout(r, 10));
             return false;
           }
           const end = performance.now() + 100;
-          // A browser can first composite the picture that was already up. Only the frame sought is proof.
-          while (presentedTime === null || Math.abs(presentedTime - frameStart) > 0.002) {
+          // A browser can first composite the picture that was already up. Only a presentation in the frame sought is proof.
+          while (!presentationMatches(presentedTime, frameStart, frameEnd)) {
             const left = end - performance.now();
             if (left <= 0) return false;
             let wake = () => {};
@@ -561,7 +567,13 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let img = ctx.getImageData(0, 0, fw, fh);
           const unproven = !(reader?.named && found);
           if (unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture)) {
-            const confirmed = await waitForPresentation(shot?.start ?? t);
+            const frameStart = shot?.start ?? t;
+            const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
+            if (!usePresentationClock && presentationMatches(presentedTime, frameStart, frameEnd)) {
+              usePresentationClock = true;
+              presentationMisses = 0;
+            }
+            const confirmed = await waitForPresentation(frameStart, frameEnd);
             if (signal.aborted) return;
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);
@@ -569,7 +581,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             img = ctx.getImageData(0, 0, fw, fh);
             if (!confirmed && samePixels(img.data, beforePicture)) doubtful++;
             if (confirmed) presentationMisses = 0;
-            else if (usePresentationClock && frameCallbackVideo.requestVideoFrameCallback && ++presentationMisses >= 3) usePresentationClock = false;
+            else if (usePresentationClock && ++presentationMisses >= 3) usePresentationClock = false;
           }
           if (unproven && needsPictureCheck) {
             if (!beforePicture) beforePicture = new Uint8ClampedArray(img.data.length);
