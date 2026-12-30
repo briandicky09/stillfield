@@ -84,7 +84,7 @@ test('a Matroska video that holds its last frame is read in full by older ffmpeg
   const c = runCli([cut, '--json']);
   assert.equal(c.code, 2, c.stdout.slice(0, 300) + c.stderr);
   const cutReport = JSON.parse(c.stdout);
-  assert.ok((Array.isArray(cutReport) && cutReport.length === 0) || cutReport.complete === false);
+  assert.ok(cutReport.schema === 'stillfield/not-screened@1' || cutReport.complete === false, c.stdout.slice(0, 300));
 });
 
 test('a variable frame rate video that holds its last frame for 4 s is read in full, not truncated', () => {
