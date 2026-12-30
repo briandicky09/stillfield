@@ -147,10 +147,10 @@ export function coverageReasons(src: Source, frames: number, lastT: number): Rea
     const readSeconds = ownEnd !== null && ownEnd >= lastT ? ownEnd : lastT + frameDur;
     const missingS = exp.duration !== null ? exp.duration - readSeconds : 0;
     const missingFrames = exp.frames !== null ? exp.frames - frames : 0;
-    // Without each frame's own duration (ffmpeg before 5.0), a long held last frame looks like a gap; then reading
-    // every stated frame counts as no gap. Only then: a fragmented MP4 states the frame count of its first fragment
-    // only, so this would hide a real gap whenever the durations are known.
-    const allFrames = ownEnd === null && exp.frames !== null && frames >= exp.frames;
+    // Without each frame's own duration (ffmpeg before 6.0), a long held last frame looks like a gap; then reading
+    // every stated frame counts as no gap. A fragmented MP4 can state only the frames of the fragments read,
+    // so its count is not used as proof that the end was reached.
+    const allFrames = ownEnd === null && !st?.fragmentedMp4 && exp.frames !== null && frames >= exp.frames;
     // The frame count is used only when the length is unknown: an edit list (a stream copy cut) hides frames
     // that the count still includes.
     if ((!allFrames && missingS > 0.5) || (exp.duration === null && exp.frames !== null && missingFrames > Math.max(2, 0.5 * src.fps))) {

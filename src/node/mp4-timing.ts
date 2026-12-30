@@ -50,6 +50,31 @@ function readBox(fd: number, pos: number, limit: number): Box | null {
   return { type, dataStart: pos + headerSize, end: pos + size };
 }
 
+/** True when a readable top level fragment box is present, even if a later box is cut off. */
+export function mp4HasFragments(file: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(file, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    const fileSize = fstatSync(fd).size;
+    let pos = 0;
+    while (pos < fileSize) {
+      const box = readBox(fd, pos, fileSize);
+      if (!box) return false;
+      if (box.type === 'moof') return true;
+      pos = box.end;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readChildren(fd: number, start: number, end: number): Box[] | null {
   const boxes: Box[] = [];
   let pos = start;
