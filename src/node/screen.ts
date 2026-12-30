@@ -408,7 +408,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
         tool: {
           driver: {
             name: 'stillfield',
-            version: reports[0]?.tool.version ?? '0.0.0',
+            version: reports[0]?.tool.version ?? notScreened[0]?.tool.version ?? VERSION,
             informationUri: 'https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html',
             rules,
           },

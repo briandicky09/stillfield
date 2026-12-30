@@ -178,6 +178,11 @@ test('SARIF names an input that could not be screened', async () => {
   assert.match(result.message.text, /no pass or fail/i);
   assert.match(result.locations[0].physicalLocation.artifactLocation.uri, /broken%20input%20%25\.gif$/);
   assert.equal(sarif.runs[0].tool.driver.rules[result.ruleIndex].id, 'not-screened');
+
+  const onlyPath = join(OUT, 'not-screened-only.sarif');
+  rmSync(onlyPath, { force: true });
+  assert.equal(runCli([broken, '--sarif', onlyPath, '-q']).code, 2);
+  assert.match(JSON.parse(readFileSync(onlyPath, 'utf8')).runs[0].tool.driver.version, /^\d+\.\d+\.\d+/);
 });
 
 test('--fix never overwrites its input and takes --fix-out for one input only', async () => {
