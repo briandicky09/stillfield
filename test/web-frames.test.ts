@@ -221,6 +221,43 @@ test('confirmed repeated pictures are not coverage doubts', async () => {
   assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
 });
 
+test('a presentation time inside the frame confirms repeated pictures', async () => {
+  const file = await writeClip('pass-single-cut', '.mp4');
+  const f = await dropFile(file, undefined, `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+    const frameCallback = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return frameCallback.call(this, (now, metadata) => callback(now, { ...metadata, mediaTime: this.currentTime }));
+    };
+  `);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.verdict, 'Pass', f.reasons);
+  assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
+});
+
+test('a presentation clock that never agrees stops costing the long wait', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-no-clock-agree-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'white.mp4');
+  const enc = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:r=30', '-t', '3', ...plain(1000), file], { encoding: 'utf8' });
+  assert.equal(enc.status, 0, enc.stderr);
+  const began = performance.now();
+  const f = await dropFile(file, undefined, `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+    const frameCallback = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return frameCallback.call(this, (now, metadata) => callback(now, { ...metadata, mediaTime: -1 }));
+    };
+  `, 15000);
+  const seconds = (performance.now() - began) / 1000;
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.verdict, 'Warning', f.reasons);
+  assert.match(f.reasons, /could not confirm that \d+ frames came up after seeking/);
+  assert.ok(seconds < 4.5, `${seconds} s: a clock that never agrees kept the 100 ms wait`);
+});
+
 test('without the name of each frame the page goes by the frame rate, as before', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-frames-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
