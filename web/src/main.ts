@@ -450,8 +450,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           };
           watch();
         }
+        let usePresentationClock = !!frameCallbackVideo.requestVideoFrameCallback;
+        let presentationMisses = 0;
         const waitForPresentation = async (frameStart: number): Promise<boolean> => {
-          if (!frameCallbackVideo.requestVideoFrameCallback) {
+          if (!usePresentationClock || !frameCallbackVideo.requestVideoFrameCallback) {
             await new Promise((r) => setTimeout(r, 10));
             return false;
           }
@@ -566,6 +568,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             ctx.drawImage(v, 0, 0, fw, fh);
             img = ctx.getImageData(0, 0, fw, fh);
             if (!confirmed && samePixels(img.data, beforePicture)) doubtful++;
+            if (confirmed) presentationMisses = 0;
+            else if (usePresentationClock && frameCallbackVideo.requestVideoFrameCallback && ++presentationMisses >= 3) usePresentationClock = false;
           }
           if (unproven && needsPictureCheck) {
             if (!beforePicture) beforePicture = new Uint8ClampedArray(img.data.length);
