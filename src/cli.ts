@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { formatText } from './core/format.ts';
 import { VERSION } from './core/analyzer.ts';
-import type { AreaRule, Report } from './core/types.ts';
+import type { AreaRule, NotScreened, Report } from './core/types.ts';
 import { ToolMissingError } from './node/ffmpeg.ts';
-import { defaultFixPath, fix, sameFile, toSarif } from './node/screen.ts';
+import { defaultFixPath, fix, notScreenedResult, sameFile, toSarif } from './node/screen.ts';
 import { screenMany } from './node/screen-many.ts';
 import { isUrl, parseDisplay, pngFiles } from './node/sources.ts';
 
@@ -24,7 +24,7 @@ Input
   video (any format ffmpeg reads), .gif, a folder of .png frames, an http(s) URL or a local .html file
 
 Options
-  --json                 print the report as JSON (schema stillfield/report@1)
+  --json                 print reports as JSON (stillfield/report@1; inputs not screened use stillfield/not-screened@1)
   --sarif <file>         also write SARIF 2.1.0 results ("-" for stdout)
   --out <file>           also write the JSON report to a file
   --timeline             include the per frame timeline in JSON output
@@ -210,8 +210,9 @@ async function main(argv: string[]): Promise<number> {
   const color = !values['no-color'] && (sarifStdout ? process.stderr.isTTY : process.stdout.isTTY) && !values.json;
   const printText = sarifStdout ? console.error : console.log;
   const reports: Report[] = [];
-  /** One entry per input that produced a report: written by --json and by --out. */
+  /** One entry per input, whether it produced a report or could not be screened: written by --json and by --out. */
   const jsonOut: unknown[] = [];
+  const inputErrors: NotScreened[] = [];
   /** True once the message on installing ffmpeg was printed; GIFs, PNG folders and pages are screened without it. */
   let toolMissing = false;
   const screened = values.fix ? null : screenMany(inputs, opts);
@@ -264,6 +265,9 @@ async function main(argv: string[]): Promise<number> {
       const msg = missing && toolMissing ? 'not screened, ffmpeg is missing (see above)' : e instanceof Error ? e.message : String(e);
       if (missing) toolMissing = true;
       console.error(`stillfield: ${input}: ${msg}`);
+      const item = notScreenedResult(input, msg);
+      inputErrors.push(item);
+      jsonOut.push(item);
       code = 2;
     }
   }
@@ -279,7 +283,7 @@ async function main(argv: string[]): Promise<number> {
   if (values.json) console.log(JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
   if (values.out) writeReport(values.out, JSON.stringify(single ? jsonOut[0] : jsonOut, null, 2));
   if (values.sarif) {
-    const s = JSON.stringify(toSarif(reports), null, 2);
+    const s = JSON.stringify(toSarif(reports, process.cwd(), inputErrors), null, 2);
     if (values.sarif === '-') console.log(s);
     else writeReport(values.sarif, s);
   }
