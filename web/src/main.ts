@@ -484,6 +484,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         // what it can miss, and a browser that names its pictures is checked by those names.
         const needsPictureCheck = !!(rate && rate.maxFps <= fps * 1.001);
         let beforePicture: Uint8ClampedArray | null = null;
+        // One proved advance into an unchanged picture speaks for the rest of that run of identical pictures.
+        let repeatConfirmed = false;
         let doubtful = 0;
         read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
@@ -566,7 +568,8 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           if (!sent) shownFrom = target;
           let img = ctx.getImageData(0, 0, fw, fh);
           const unproven = !(reader?.named && found);
-          if (unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture)) {
+          const repeated = !!(unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture));
+          if (repeated && !repeatConfirmed) {
             const frameStart = shot?.start ?? t;
             const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
             if (!usePresentationClock && presentationMatches(presentedTime, frameStart, frameEnd)) {
@@ -579,10 +582,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             ctx.fillRect(0, 0, fw, fh);
             ctx.drawImage(v, 0, 0, fw, fh);
             img = ctx.getImageData(0, 0, fw, fh);
-            if (!confirmed && samePixels(img.data, beforePicture)) doubtful++;
+            const stillSame = samePixels(img.data, beforePicture);
+            if (!confirmed && stillSame) doubtful++;
+            repeatConfirmed = confirmed && stillSame;
             if (confirmed) presentationMisses = 0;
             else if (usePresentationClock && ++presentationMisses >= 3) usePresentationClock = false;
-          }
+          } else if (!repeated) repeatConfirmed = false;
           if (unproven && needsPictureCheck) {
             if (!beforePicture) beforePicture = new Uint8ClampedArray(img.data.length);
             beforePicture.set(img.data);
