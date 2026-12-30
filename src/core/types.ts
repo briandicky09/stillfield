@@ -126,11 +126,26 @@ export interface Timeline {
   meanLuminance: number[];
 }
 
+export interface CropInfo {
+  /** The crop option exactly as given, for example `9:16` or `81x144+88+0`. */
+  option: string;
+  /** Rectangle that was screened, in pixels of the complete shown picture after rotation and pixel shape correction. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Size of that complete shown picture. */
+  frameWidth: number;
+  frameHeight: number;
+}
+
 export interface Settings {
   areaRule: AreaRule;
   areaLimit: number;
   window: { width: number; height: number };
   display: { width: number; height: number };
+  /** Present only when a part of the picture was screened as the whole picture. */
+  crop?: CropInfo;
   grid: { width: number; height: number; cellCss: number };
   thresholds: {
     generalDelta: number;

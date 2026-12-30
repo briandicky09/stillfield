@@ -24,6 +24,12 @@ export function formatText(report: Report, opts: { color?: boolean } = {}): stri
     `${c.dim}screened at ${s.display.width} x ${s.display.height} CSS px; area rule "${s.areaRule}": more than ` +
       `${s.areaLimit.toLocaleString('en-US')} CSS px flashing together in ${s.areaRule === 'frame' ? 'the frame' : `any 341 x 256 CSS px field (searched with a ${s.window.width} x ${s.window.height} window)`}${c.off}`,
   );
+  if (s.crop) {
+    lines.push(
+      `${c.warn}crop only: the ${s.crop.width} x ${s.crop.height} rectangle at ${s.crop.x},${s.crop.y} of the ` +
+        `${s.crop.frameWidth} x ${s.crop.frameHeight} shown picture was screened as the whole picture; a pass says nothing about the rest${c.off}`,
+    );
+  }
   const partial = report.complete === false;
   lines.push(
     `${c[report.verdict]}${LABEL[report.verdict]}${c.off}  WCAG 2.2 SC 2.3.1 screen: ${report.wcag231 === 'fail' ? 'fails' : partial ? 'no failure in the part screened' : 'passes'}`,

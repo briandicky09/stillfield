@@ -113,6 +113,19 @@ screen." Defaults, each overridable with `--display WxH` (CSS px):
 stretched if its shape differs). The web page's "Fit in W x H" choices instead fit the media inside a screen of that
 size and keep its shape; the report always gives the size used in `settings.display`.
 
+**Crop.** The command line `--crop` screens one rectangle of a file as if it were the whole picture. `W:H` names the
+largest centred rectangle of that shape; `WIDTHxHEIGHT+X+Y` names an exact rectangle. Both are measured in pixels of
+the complete shown picture after display rotation and non square pixel correction. This is the picture a person
+sees, and the centre crop CSS `object-fit: cover` makes; ffmpeg calls the same operation crop. Aspect rectangles are
+rounded to whole source pixels (the centre rounding follows ffmpeg's crop), and an exact rectangle outside the
+picture is an error. The cropped part is then the
+content: automatic and explicit display sizes apply to it, and the area limit, 10 degree field and `frame` area share
+are measured inside it. This is a deliberate screen of one version, not missing coverage of it, so `complete` is not
+made false. Every cropped report carries the rectangle and the complete picture size in `settings.crop`, a media note
+says that a pass says nothing about the rest, and the SARIF run carries the same rectangle. Pages are refused because
+their pictures can have their own sizes and placements; `--fix` is refused because repairing only a crop of a file
+would be ambiguous. The web page and the MCP tool do not offer cropping.
+
 When the whole frame at the display size is no bigger than the area limit, nothing in it can fail. If part of it
 still flashes more than three times a second, and that area scaled up to the frame fitted in 1024 x 768 would be
 over the limit, the report adds a `small-frame` warning that names the rate and both areas and asks for a screen at
@@ -228,6 +241,8 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   fragmented MP4 without a total length (no `mehd` box) states only the length of the fragments present, so one cut
   exactly at a fragment boundary cannot be told from a complete shorter file.
   The picture is screened as a screen shows it:
+  - With `--crop`, decoding first normalises rotation and pixel shape, cuts the rectangle exactly (odd positions and
+    sizes included), and scales only that part to the display size.
   - Pixels that are not square are stretched to their shape before the size on the screen is worked out.
   - PQ and HLG video, and video with BT.2020 or Display P3 primaries, is decoded to 16 bits and converted to sRGB:
     the BT.2100 transfer function (HLG on a 1,000 cd/m2 display), 203 cd/m2 as relative luminance 1.0, the sRGB
@@ -352,7 +367,8 @@ level, message, start, end, peak), `failSeconds` (time over either threshold, co
 in CSS px, time of the worst moment), `worstWindows[]` (start, end, kind, optional reason code, peak flashes per
 second, peak area, window rectangle in CSS px), `perSecond[]` (second index, general and red max flashes), `timeline` (frame times,
 general and red flashes per second, areas, mean luminance), `settings` (area rule, limit, window, display size,
-grid, thresholds), `media` (source, fps, frames, duration, notes), `disclaimer`.
+grid, thresholds), `settings.crop` when a crop was screened (the option as given, the rectangle and the complete
+picture size), `media` (source, fps, frames, duration, notes), `disclaimer`.
 
 One input writes one object and several inputs write an array in input order. An input that cannot be decoded at all
 cannot honestly use `Report`: there is no verdict and no screened part. Its entry is `NotScreened`,

@@ -109,6 +109,7 @@ async function screenSingleWithTiming(
     });
   }
   const r = a.finish(end);
+  if (src.crop) r.settings.crop = src.crop;
   r.media.source = input;
   r.media.kind = src.kind;
   r.media.notes = [...src.notes, ...r.media.notes];
@@ -198,6 +199,7 @@ export async function fix(
   output: string | undefined,
   opts: ScreenOptions & { maxTries?: number; tau?: number } = {},
 ): Promise<FixResult> {
+  if (opts.crop) throw new Error('--crop cannot be used with --fix; crop a copy first, then repair that file');
   const out = output ?? defaultFixPath(input);
   if (sameFile(out, input)) throw new Error('--fix-out is the same file as the input; refusing to overwrite the original');
   const outExt = extname(out).toLowerCase();
@@ -400,6 +402,16 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
       helpUri: 'https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html',
     });
   }
+  const cropped = reports.flatMap((r) => {
+    const crop = r.settings?.crop;
+    return crop
+      ? [{
+          artifact: sarifUri(r.media.source, baseDir),
+          crop,
+          meaning: 'Only this rectangle of the shown picture was screened, as the whole picture.',
+        }]
+      : [];
+  });
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
@@ -423,6 +435,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
                 text:
                   (x.start !== undefined ? `${x.start.toFixed(2)} s to ${(x.end ?? x.start).toFixed(2)} s: ` : '') +
                   x.message +
+                  (r.settings?.crop ? ' Only the cropped part was screened.' : '') +
                   ' Screening result, not a certification.',
               },
               locations: [
@@ -452,6 +465,7 @@ export function toSarif(reports: Report[], baseDir = process.cwd(), notScreened:
             properties: { screened: false },
           })),
         ],
+        ...(cropped.length ? { properties: { screenedRegions: cropped } } : {}),
       },
     ],
   };
