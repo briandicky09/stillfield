@@ -160,8 +160,8 @@ export class FrameReader {
       if (t < -SLACK || next - t < SAME) continue;
       if (this.whole ? t > this.end + SLACK : t >= this.end) break;
       if (shots.length === MAX_FRAMES) return null;
-      const end = Math.min(next, this.end);
-      shots.push({ t: Math.max(0, t), target: Math.max(0, (t + end) / 2), frame, start: t, end });
+      const targetEnd = Math.min(next, this.end);
+      shots.push({ t: Math.max(0, t), target: Math.max(0, (t + targetEnd) / 2), frame, start: t, end: next });
     }
     this.spare = SPARE + shots.length;
     return shots;
@@ -171,7 +171,12 @@ export class FrameReader {
   evenly(fps: number): Shot[] {
     const shots: Shot[] = [];
     const count = Math.max(1, Math.ceil(this.end * fps - 1e-6));
-    const finish = (frame: number) => Math.min(frame + 1 < this.frames.at.length ? this.start(frame + 1) : this.end, this.end);
+    const finish = (frame: number) => {
+      if (frame + 1 < this.frames.at.length) return this.start(frame + 1);
+      const start = this.start(frame);
+      if (this.frames.end !== undefined && this.frames.end > start + SAME) return this.frames.end;
+      return start + (frame > 0 ? start - this.start(frame - 1) : 1 / fps);
+    };
     for (let i = 0; i < count; i++) {
       const t = i / fps;
       const target = t + Math.min(this.end - t, 1 / fps) / 2;

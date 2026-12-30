@@ -179,33 +179,13 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   }
 }
 
-/** Pixels sampled evenly over a picture, capped so a long still film does not cost a full copy for every frame. */
-const MARK_POINTS = 512;
-const markPositions = (length: number): Uint32Array => {
-  const pixels = length / 4;
-  const step = Math.max(1, Math.floor(pixels / MARK_POINTS));
-  const count = Math.ceil(pixels / step);
-  const positions = new Uint32Array(count);
-  for (let at = 0, i = 0; at < pixels; at += step, i++) positions[i] = at;
-  return positions;
-};
-const sameAtMarks = (data: Uint8ClampedArray, before: Uint8ClampedArray, positions: Uint32Array): boolean => {
-  for (let i = 0; i < positions.length; i++) {
-    const p = positions[i] * 4;
-    const q = i * 4;
-    if (data[p] !== before[q] || data[p + 1] !== before[q + 1] || data[p + 2] !== before[q + 2] || data[p + 3] !== before[q + 3]) return false;
-  }
+/** Whether two RGBA pictures are exactly the same, compared as whole words and ending at the first difference. */
+const samePixels = (a: Uint8ClampedArray, b: Uint8ClampedArray): boolean => {
+  if (a.length !== b.length) return false;
+  const aw = new Uint32Array(a.buffer, a.byteOffset, a.length / 4);
+  const bw = new Uint32Array(b.buffer, b.byteOffset, b.length / 4);
+  for (let i = 0; i < aw.length; i++) if (aw[i] !== bw[i]) return false;
   return true;
-};
-const copyMarks = (data: Uint8ClampedArray, before: Uint8ClampedArray, positions: Uint32Array): void => {
-  for (let i = 0; i < positions.length; i++) {
-    const p = positions[i] * 4;
-    const q = i * 4;
-    before[q] = data[p];
-    before[q + 1] = data[p + 1];
-    before[q + 2] = data[p + 2];
-    before[q + 3] = data[p + 3];
-  }
 };
 
 /** What the page says about a file whose own metadata points past its end: firm when its tables or segment index prove it, narrow when only a box header does. */
@@ -234,8 +214,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   v.preload = 'auto';
   v.playsInline = true;
   v.src = url;
+  let cancelPresentationWatch: (() => void) | null = null;
   const release = () => {
     signal.removeEventListener('abort', release);
+    cancelPresentationWatch?.();
     v.removeAttribute('src');
     v.load();
     URL.revokeObjectURL(url);
@@ -285,9 +267,39 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const W = v.videoWidth;
     const H = v.videoHeight;
     if (!W || !H) throw new Error('The file has no video picture.');
+    // A browser can end a seek before the picture it found is up. Watch the time of every presented frame:
+    // only a new callback inside the frame sought after this seek is proof that the frame came up.
+    const frameCallbackVideo = v as HTMLVideoElement & {
+      requestVideoFrameCallback?: (callback: (now: number, metadata: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    let presentedTime: number | null = null;
+    let presentationCount = 0;
+    let presentationHandle: number | null = null;
+    let presentationWatchLive = true;
+    const presentationWakes: (() => void)[] = [];
+    if (frameCallbackVideo.requestVideoFrameCallback) {
+      const watch = () => {
+        if (signal.aborted || !presentationWatchLive) return;
+        presentationHandle = frameCallbackVideo.requestVideoFrameCallback!((_now, metadata) => {
+          presentationCount++;
+          presentedTime = metadata.mediaTime;
+          for (const wake of presentationWakes.splice(0)) wake();
+          if (!signal.aborted && presentationWatchLive) watch();
+        });
+      };
+      watch();
+      cancelPresentationWatch = () => {
+        presentationWatchLive = false;
+        if (presentationHandle !== null) frameCallbackVideo.cancelVideoFrameCallback?.(presentationHandle);
+      };
+    }
+    type PresentationSnapshot = { count: number; time: number | null };
+    let seekSnapshot: PresentationSnapshot = { count: 0, time: null };
     // A WebM from MediaRecorder has no length in its header (duration Infinity); seeking far past the end makes the
     // browser read to the end and find it. Then back to the start.
     const seekTo = (t: number) => {
+      seekSnapshot = { count: presentationCount, time: presentedTime };
       v.currentTime = t;
       return waitFor('seeked');
     };
@@ -423,12 +435,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         /** What to say about frames that were or may have been missed. Known only after the last seek. */
         const missedFrames = (): string | null => {
           const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
-          if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
           if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
           if (rate && missed) {
             const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
             return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
           }
+          if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
           // Without the browser's word for every frame, go by the frame rate.
           if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
           const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
@@ -456,41 +468,31 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           return new Uint32Array(check.getImageData(0, 0, 16, 16).data.buffer).some((pixel) => pixel !== 0);
         };
         let endTime: number | undefined = lengthKnown ? total : undefined;
-        // A browser can end a seek before the picture it found is up. Watch the time of every presented frame:
-        // when a draw is only the picture before the seek, the sought frame's own time is proof that it is up.
-        const frameCallbackVideo = v as HTMLVideoElement & {
-          requestVideoFrameCallback?: (callback: (now: number, metadata: { mediaTime: number }) => void) => number;
-        };
-        let presentedTime: number | null = null;
-        const presentationWakes: (() => void)[] = [];
-        if (frameCallbackVideo.requestVideoFrameCallback) {
-          const watch = () => {
-            frameCallbackVideo.requestVideoFrameCallback!((_now, metadata) => {
-              presentedTime = metadata.mediaTime;
-              for (const wake of presentationWakes.splice(0)) wake();
-              watch();
-            });
-          };
-          watch();
-        }
-        let usePresentationClock = !!frameCallbackVideo.requestVideoFrameCallback;
-        let presentationMisses = 0;
         // The presentation stamp belongs to the frame it names. Some browsers give the frame's exact start, some the
         // position it was sought to (the middle here). Both are inside that frame, while the frame before is outside it.
         // Two milliseconds backwards are for clocks rounded to whole milliseconds; at 60 fps or less that cannot reach
         // the frame before.
         const presentationMatches = (time: number | null, frameStart: number, frameEnd: number) =>
           time !== null && time + 0.002 >= frameStart && time < frameEnd;
-        const waitForPresentation = async (frameStart: number, frameEnd: number): Promise<boolean> => {
-          if (!usePresentationClock || !frameCallbackVideo.requestVideoFrameCallback) {
+        type PresentationOutcome = 'confirmed' | 'unconfirmed' | 'no-clock';
+        const waitForPresentation = async (frameStart: number, frameEnd: number, beforeSeek: PresentationSnapshot): Promise<PresentationOutcome> => {
+          if (!frameCallbackVideo.requestVideoFrameCallback) {
             await new Promise((r) => setTimeout(r, 10));
-            return false;
+            signal.throwIfAborted();
+            await Promise.race([
+              new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+              new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+            ]);
+            return 'no-clock';
           }
+          // When the frame sought was already up before the seek, there need not be another presentation.
+          if (presentationMatches(beforeSeek.time, frameStart, frameEnd)) return 'confirmed';
           const end = performance.now() + 100;
-          // A browser can first composite the picture that was already up. Only a presentation in the frame sought is proof.
-          while (!presentationMatches(presentedTime, frameStart, frameEnd)) {
+          while (true) {
+            // An old stamp in the same interval proves nothing: the callback count must have advanced after this seek.
+            if (presentationCount !== beforeSeek.count && presentationMatches(presentedTime, frameStart, frameEnd)) return 'confirmed';
             const left = end - performance.now();
-            if (left <= 0) return false;
+            if (left <= 0) return 'unconfirmed';
             let wake = () => {};
             const changed = new Promise<void>((resolve) => {
               wake = resolve;
@@ -501,16 +503,12 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             if (at >= 0) presentationWakes.splice(at, 1);
             signal.throwIfAborted();
           }
-          return true;
         };
         // Doubtful repeats matter only where the page would otherwise call every frame read. Sampling already says
         // what it can miss, and a browser that names its pictures is checked by those names.
         const needsPictureCheck = !!(rate && rate.maxFps <= fps * 1.001);
         let beforePicture: Uint8ClampedArray | null = null;
-        let beforePositions: Uint32Array | null = null;
-        let haveBeforePicture = false;
-        // One proved advance into an unchanged picture speaks for the rest of that run of identical pictures.
-        let repeatConfirmed = false;
+        let beforeShotFrame = -1;
         let doubtful = 0;
         read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
@@ -593,44 +591,27 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           if (!sent) shownFrom = target;
           let img = ctx.getImageData(0, 0, fw, fh);
           const unproven = !(reader?.named && found);
-          let repeated = false;
-          if (unproven && needsPictureCheck) {
-            if (!beforePositions || beforePicture?.length !== beforePositions.length * 4) {
-              beforePositions = markPositions(img.data.length);
-              beforePicture = new Uint8ClampedArray(beforePositions.length * 4);
-              haveBeforePicture = false;
-            }
-            repeated = !!(sourceWasVideo && haveBeforePicture && sameAtMarks(img.data, beforePicture!, beforePositions));
-          }
+          const repeated = !!(unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture));
+          const sameSourceSample = repeated && shot !== undefined && shot.frame === beforeShotFrame;
           let sameAsBefore = repeated;
-          if (repeated && !repeatConfirmed) {
+          if (repeated && !sameSourceSample) {
             const frameStart = shot?.start ?? t;
             const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
-            if (!usePresentationClock && presentationMatches(presentedTime, frameStart, frameEnd)) {
-              usePresentationClock = true;
-              presentationMisses = 0;
-            }
-            const confirmed = await waitForPresentation(frameStart, frameEnd);
+            const outcome = await waitForPresentation(frameStart, frameEnd, seekSnapshot);
             if (signal.aborted) return;
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);
             ctx.drawImage(v, 0, 0, fw, fh);
             img = ctx.getImageData(0, 0, fw, fh);
-            const stillSame = sameAtMarks(img.data, beforePicture!, beforePositions!);
+            const stillSame = samePixels(img.data, beforePicture!);
             sameAsBefore = stillSame;
-            if (!confirmed && stillSame) doubtful++;
-            repeatConfirmed = confirmed && stillSame;
-            if (confirmed) presentationMisses = 0;
-            else if (usePresentationClock && ++presentationMisses >= 3) usePresentationClock = false;
-          } else if (!repeated) repeatConfirmed = false;
-          if (unproven && needsPictureCheck) {
-            if (!sameAsBefore || !haveBeforePicture) copyMarks(img.data, beforePicture!, beforePositions!);
-            haveBeforePicture = true;
-          } else {
-            beforePicture = null;
-            beforePositions = null;
-            haveBeforePicture = false;
+            if (outcome === 'unconfirmed' && stillSame) doubtful++;
           }
+          if (unproven && needsPictureCheck) {
+            if (!beforePicture || beforePicture.length !== img.data.length) beforePicture = new Uint8ClampedArray(img.data);
+            else if (!sameAsBefore) beforePicture.set(img.data);
+          } else beforePicture = null;
+          beforeShotFrame = shot?.frame ?? -1;
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }
