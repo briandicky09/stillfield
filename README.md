@@ -217,7 +217,8 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   and other Chromium browsers it checks which frame each seek showed and warns with the number of frames that were not
   read or could not be checked. When frames are hard to reach, this can take two to three times as many seeks. Firefox
   and WebKit do not say which frame they show; there it warns when the frame rate is unknown or, at its fastest, above
-  60 fps or above the typical rate. It samples at an even rate, up to 60 fps, when the file does not list its frames,
+  60 fps or above the typical rate. When a seek first shows the picture before it, the page waits for the frame it asked
+  for and reads again; if the browser cannot confirm that frame came up, the report warns. It samples at an even rate, up to 60 fps, when the file does not list its frames,
   when it has too many, or when you choose a rate. A longer video gets a warning too. The command line reads every
   frame with its own timestamps.
 - Animated PNG (APNG) is not supported yet: Stillfield refuses it (exit 2) rather than screening its first image.

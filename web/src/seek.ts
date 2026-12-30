@@ -24,6 +24,8 @@ export interface Shot {
   t: number;
   target: number;
   frame: number;
+  /** Start of the frame on the browser clock. */
+  start: number;
 }
 
 export class FrameReader {
@@ -156,7 +158,7 @@ export class FrameReader {
       if (t < -SLACK || next - t < SAME) continue;
       if (this.whole ? t > this.end + SLACK : t >= this.end) break;
       if (shots.length === MAX_FRAMES) return null;
-      shots.push({ t: Math.max(0, t), target: Math.max(0, (t + Math.min(next, this.end)) / 2), frame });
+      shots.push({ t: Math.max(0, t), target: Math.max(0, (t + Math.min(next, this.end)) / 2), frame, start: t });
     }
     this.spare = SPARE + shots.length;
     return shots;
@@ -171,12 +173,12 @@ export class FrameReader {
       const target = t + Math.min(this.end - t, 1 / fps) / 2;
       const frame = this.frameAt(target);
       // A frame that can be found by name needs no second look, and is found best from its middle.
-      if (!this.named) shots.push({ t, target, frame });
-      else if (frame !== shots.at(-1)?.frame) shots.push({ t, target: this.middle(frame), frame });
+      if (!this.named) shots.push({ t, target, frame, start: this.start(frame) });
+      else if (frame !== shots.at(-1)?.frame) shots.push({ t, target: this.middle(frame), frame, start: this.start(frame) });
     }
     const last = this.frames.to - 1;
     const t = this.start(last);
-    if (this.whole && last > shots.at(-1)!.frame && t <= this.end) shots.push({ t, target: (t + this.end) / 2, frame: last });
+    if (this.whole && last > shots.at(-1)!.frame && t <= this.end) shots.push({ t, target: (t + this.end) / 2, frame: last, start: t });
     this.spare = SPARE + shots.length;
     return shots;
   }

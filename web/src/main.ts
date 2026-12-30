@@ -179,6 +179,12 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   }
 }
 
+const samePixels = (a: Uint8ClampedArray, b: Uint8ClampedArray): boolean => {
+  if (a.length !== b.length) return false;
+  for (let p = 0; p < a.length; p++) if (a[p] !== b[p]) return false;
+  return true;
+};
+
 /** What the page says about a file whose own metadata points past its end: firm when its tables or segment index prove it, narrow when only a box header does. */
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
@@ -394,6 +400,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
         /** What to say about frames that were or may have been missed. Known only after the last seek. */
         const missedFrames = (): string | null => {
           const { count, missed } = reader?.unread() ?? { count: 0, missed: 0 };
+          if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
           if (reader?.unchecked) return `This browser did not go on showing or naming the frames it was asked for, so ${reader.unchecked} of the video's ${count} frames could not be checked and flashing in them can be missed. ${cli}`;
           if (rate && missed) {
             const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
@@ -426,11 +433,56 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           return new Uint32Array(check.getImageData(0, 0, 16, 16).data.buffer).some((pixel) => pixel !== 0);
         };
         let endTime: number | undefined = lengthKnown ? total : undefined;
+        // A browser can end a seek before the picture it found is up. Watch the time of every presented frame:
+        // when a draw is only the picture before the seek, the sought frame's own time is proof that it is up.
+        const frameCallbackVideo = v as HTMLVideoElement & {
+          requestVideoFrameCallback?: (callback: (now: number, metadata: { mediaTime: number }) => void) => number;
+        };
+        let presentedTime: number | null = null;
+        const presentationWakes: (() => void)[] = [];
+        if (frameCallbackVideo.requestVideoFrameCallback) {
+          const watch = () => {
+            frameCallbackVideo.requestVideoFrameCallback!((_now, metadata) => {
+              presentedTime = metadata.mediaTime;
+              for (const wake of presentationWakes.splice(0)) wake();
+              watch();
+            });
+          };
+          watch();
+        }
+        const waitForPresentation = async (frameStart: number): Promise<boolean> => {
+          if (!frameCallbackVideo.requestVideoFrameCallback) {
+            await new Promise((r) => setTimeout(r, 10));
+            return false;
+          }
+          const end = performance.now() + 100;
+          // A browser can first composite the picture that was already up. Only the frame sought is proof.
+          while (presentedTime === null || Math.abs(presentedTime - frameStart) > 0.002) {
+            const left = end - performance.now();
+            if (left <= 0) return false;
+            let wake = () => {};
+            const changed = new Promise<void>((resolve) => {
+              wake = resolve;
+              presentationWakes.push(wake);
+            });
+            await Promise.race([changed, new Promise((r) => setTimeout(r, left))]);
+            const at = presentationWakes.indexOf(wake);
+            if (at >= 0) presentationWakes.splice(at, 1);
+            signal.throwIfAborted();
+          }
+          return true;
+        };
+        // Doubtful repeats matter only where the page would otherwise call every frame read. Sampling already says
+        // what it can miss, and a browser that names its pictures is checked by those names.
+        const needsPictureCheck = !!(rate && rate.maxFps <= fps * 1.001);
+        let beforePicture: Uint8ClampedArray | null = null;
+        let doubtful = 0;
         read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           let t = i / fps;
           let target: number;
-          if (shots) ({ t, target } = shots[i]);
+          const shot = shots?.[i];
+          if (shot) ({ t, target } = shot);
           else {
             const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
             if (t >= end) break;
@@ -440,6 +492,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let right = false;
           let blank = false;
           let nothing = false;
+          let sourceWasVideo = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -485,6 +538,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
                 blank = false;
               }
             }
+            sourceWasVideo = source === v;
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
@@ -502,7 +556,21 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           unseen ||= blank;
           if (!sent) shownFrom = target;
-          const img = ctx.getImageData(0, 0, fw, fh);
+          let img = ctx.getImageData(0, 0, fw, fh);
+          const unproven = !(reader?.named && found);
+          if (unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture)) {
+            const confirmed = await waitForPresentation(shot?.start ?? t);
+            if (signal.aborted) return;
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, fw, fh);
+            ctx.drawImage(v, 0, 0, fw, fh);
+            img = ctx.getImageData(0, 0, fw, fh);
+            if (!confirmed && samePixels(img.data, beforePicture)) doubtful++;
+          }
+          if (unproven && needsPictureCheck) {
+            if (!beforePicture) beforePicture = new Uint8ClampedArray(img.data.length);
+            beforePicture.set(img.data);
+          } else beforePicture = null;
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }

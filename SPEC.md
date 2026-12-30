@@ -299,7 +299,9 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   the frame before the one asked for, above all when the frame rate varies. Chromium names the frame on screen
   (`VideoFrame.timestamp`): the page seeks again until it is the right one, and a `sample-rate` warning counts the
   frames that never came up, share their time with another, or fell between the samples of a rate chosen by hand.
-  A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
+  When the browser cannot name its frames, a picture exactly equal to the one before the seek is read again after the
+  sought frame's presentation. If that frame's time never comes up, a `sample-rate` warning counts it instead of calling
+  every frame screened. A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
   for each frame; from then on a frame gets one more try. When five tries in a row
   end with a frame not found or a time that no frame has, in a browser that named at least two frames, the page stops
   checking, asks for the other frames as they come, and a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { base, browser, dropFile } from './web-page.ts';
 import { writeNumberedClip, writeResizedClip, writeTurnedClip } from './vfr-media.ts';
+import { writeClip } from './helpers.ts';
 
 async function read(file: string, init = ''): Promise<{ numbers: number[]; times: number[]; reasons: string; notes: string; verdict: string; tried: boolean; title: string }> {
   const page = await browser.newPage();
@@ -192,6 +193,14 @@ test('a frame the browser never shows is counted in a warning', async (t) => {
   `);
   assert.match(r.reasons, /1 of the video's 60 frames were not read/);
   assert.deepEqual(r.numbers, Array.from({ length: 60 }, (_, i) => i).filter((i) => i !== 4));
+});
+
+test('confirmed repeated pictures are not coverage doubts', async () => {
+  const file = await writeClip('pass-single-cut', '.mp4');
+  const f = await dropFile(file, undefined, 'window.VideoDecoder = undefined; window.VideoFrame = undefined;');
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.verdict, 'Pass', f.reasons);
+  assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
 });
 
 test('without the name of each frame the page goes by the frame rate, as before', async (t) => {

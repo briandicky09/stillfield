@@ -199,7 +199,33 @@ test('a late flashing file still fails when the browser seeks from the first pic
       return new Frame(video, { timestamp: 301000000 + Math.round(video.currentTime * 1e6) });
     };
   `;
-  for (const init of ['', mixed, 'window.VideoFrame = undefined;']) {
+  // A browser can report a seek done while the picture before it is still up. Make that happen on every seek:
+  // the first large-pixel read after one is the picture that was up before it.
+  const stalePicture = `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    let stale = false;
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time, set(t) { stale = true; time.set.call(this, t); },
+    });
+    const readImage = OffscreenCanvasRenderingContext2D.prototype.getImageData;
+    let kept = null;
+    OffscreenCanvasRenderingContext2D.prototype.getImageData = function (...args) {
+      const out = readImage.apply(this, args);
+      if (this.canvas.width > 16 && args[0] === 0 && args[1] === 0 && args[2] === this.canvas.width && args[3] === this.canvas.height) {
+        if (stale && kept) {
+          out.data.set(kept);
+          stale = false;
+          return out;
+        }
+        kept = new Uint8ClampedArray(out.data);
+        stale = false;
+      }
+      return out;
+    };
+  `;
+  for (const init of ['', mixed, 'window.VideoFrame = undefined;', stalePicture]) {
     const f = await dropFile(file, undefined, rebased + init);
     assert.deepEqual(f.errors, []);
     assert.equal(f.verdict, 'Fail', f.reasons);
