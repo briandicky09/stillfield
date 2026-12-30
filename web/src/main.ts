@@ -179,6 +179,15 @@ function shownFrame(v: HTMLVideoElement): VideoFrame | null {
   }
 }
 
+/** Whether two RGBA pictures are exactly the same, compared as whole words and ending at the first difference. */
+const samePixels = (a: Uint8ClampedArray, b: Uint8ClampedArray): boolean => {
+  if (a.length !== b.length) return false;
+  const aw = new Uint32Array(a.buffer, a.byteOffset, a.length / 4);
+  const bw = new Uint32Array(b.buffer, b.byteOffset, b.length / 4);
+  for (let i = 0; i < aw.length; i++) if (aw[i] !== bw[i]) return false;
+  return true;
+};
+
 /** What the page says about a file whose own metadata points past its end: firm when its tables or segment index prove it, narrow when only a box header does. */
 const cutMessage = (cut: CutShort) =>
   cut === 'cut'
@@ -205,8 +214,10 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
   v.preload = 'auto';
   v.playsInline = true;
   v.src = url;
+  let cancelPresentationWatch: (() => void) | null = null;
   const release = () => {
     signal.removeEventListener('abort', release);
+    cancelPresentationWatch?.();
     v.removeAttribute('src');
     v.load();
     URL.revokeObjectURL(url);
@@ -256,9 +267,39 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
     const W = v.videoWidth;
     const H = v.videoHeight;
     if (!W || !H) throw new Error('The file has no video picture.');
+    // A browser can end a seek before the picture it found is up. Watch the time of every presented frame:
+    // only a new callback inside the frame sought after this seek is proof that the frame came up.
+    const frameCallbackVideo = v as HTMLVideoElement & {
+      requestVideoFrameCallback?: (callback: (now: number, metadata: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    let presentedTime: number | null = null;
+    let presentationCount = 0;
+    let presentationHandle: number | null = null;
+    let presentationWatchLive = true;
+    const presentationWakes: (() => void)[] = [];
+    if (frameCallbackVideo.requestVideoFrameCallback) {
+      const watch = () => {
+        if (signal.aborted || !presentationWatchLive) return;
+        presentationHandle = frameCallbackVideo.requestVideoFrameCallback!((_now, metadata) => {
+          presentationCount++;
+          presentedTime = metadata.mediaTime;
+          for (const wake of presentationWakes.splice(0)) wake();
+          if (!signal.aborted && presentationWatchLive) watch();
+        });
+      };
+      watch();
+      cancelPresentationWatch = () => {
+        presentationWatchLive = false;
+        if (presentationHandle !== null) frameCallbackVideo.cancelVideoFrameCallback?.(presentationHandle);
+      };
+    }
+    type PresentationSnapshot = { count: number; time: number | null };
+    let seekSnapshot: PresentationSnapshot = { count: 0, time: null };
     // A WebM from MediaRecorder has no length in its header (duration Infinity); seeking far past the end makes the
     // browser read to the end and find it. Then back to the start.
     const seekTo = (t: number) => {
+      seekSnapshot = { count: presentationCount, time: presentedTime };
       v.currentTime = t;
       return waitFor('seeked');
     };
@@ -399,6 +440,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             const how = every.length ? '' : ` when it was sampled at ${fpsText} fps (its frame rate is ${rate.fps.toFixed(2)})`;
             return `${reader!.named ? '' : 'At least '}${missed} of the video's ${count} frames were not read${how}, so flashing in them can be missed. ${cli}`;
           }
+          if (doubtful) return `This browser could not confirm that ${doubtful} frame${doubtful === 1 ? '' : 's'} came up after seeking, so flashing in them can be missed. ${cli}`;
           // Without the browser's word for every frame, go by the frame rate.
           if (reader?.complete || (rate && rate.maxFps <= fps * 1.001)) return null;
           const how = every.length ? 'and this browser could not confirm that it showed every frame' : `so it was sampled at ${fpsText} fps by seeking`;
@@ -426,11 +468,74 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           return new Uint32Array(check.getImageData(0, 0, 16, 16).data.buffer).some((pixel) => pixel !== 0);
         };
         let endTime: number | undefined = lengthKnown ? total : undefined;
+        // The presentation stamp belongs to the frame it names. Some browsers give the frame's exact start, some the
+        // position it was sought to (the middle here). Both are inside that frame, while the frame before is outside it.
+        // Two milliseconds backwards are for clocks rounded to whole milliseconds; at 60 fps or less that cannot reach
+        // the frame before.
+        const presentationMatches = (time: number | null, frameStart: number, frameEnd: number) =>
+          time !== null && time + 0.002 >= frameStart && time < frameEnd;
+        type PresentationOutcome = 'confirmed' | 'unconfirmed' | 'no-clock';
+        const waitForPresentation = async (frameStart: number, frameEnd: number, beforeSeek: PresentationSnapshot): Promise<PresentationOutcome> => {
+          if (!frameCallbackVideo.requestVideoFrameCallback) {
+            await new Promise((r) => setTimeout(r, 10));
+            signal.throwIfAborted();
+            await Promise.race([
+              new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+              // A hidden tab has no animation frames.
+              new Promise<void>((resolve) => setTimeout(resolve, 100)),
+              new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+            ]);
+            return 'no-clock';
+          }
+          // When the frame sought was already up before the seek, there need not be another presentation.
+          if (presentationMatches(beforeSeek.time, frameStart, frameEnd)) return 'confirmed';
+          const end = performance.now() + 100;
+          while (true) {
+            // An old stamp in the same interval proves nothing: the callback count must have advanced after this seek.
+            if (presentationCount !== beforeSeek.count && presentationMatches(presentedTime, frameStart, frameEnd)) return 'confirmed';
+            const left = end - performance.now();
+            if (left <= 0) return 'unconfirmed';
+            let wake = () => {};
+            const changed = new Promise<void>((resolve) => {
+              wake = resolve;
+              presentationWakes.push(wake);
+            });
+            await Promise.race([changed, new Promise((r) => setTimeout(r, left))]);
+            const at = presentationWakes.indexOf(wake);
+            if (at >= 0) presentationWakes.splice(at, 1);
+            signal.throwIfAborted();
+          }
+        };
+        // Browsers present nothing while the tab is hidden, so nothing can be confirmed there.
+        const untilVisible = async (): Promise<boolean> => {
+          if (!document.hidden) return false;
+          const title = $('busy-title').textContent;
+          $('busy-title').textContent = 'Waiting until this tab is in front';
+          await new Promise<void>((resolve, reject) => {
+            const done = () => {
+              document.removeEventListener('visibilitychange', change);
+              signal.removeEventListener('abort', stop);
+              $('busy-title').textContent = title;
+            };
+            const change = () => { if (!document.hidden) { done(); resolve(); } };
+            const stop = () => { done(); reject(signal.reason); };
+            document.addEventListener('visibilitychange', change);
+            signal.addEventListener('abort', stop);
+          });
+          return true;
+        };
+        // Doubtful repeats matter only where the page would otherwise call every frame read. Sampling already says
+        // what it can miss, and a browser that names its pictures is checked by those names.
+        const needsPictureCheck = !!(rate && rate.maxFps <= fps * 1.001);
+        let beforePicture: Uint8ClampedArray | null = null;
+        let beforeShotFrame = -1;
+        let doubtful = 0;
         read: for (let i = 0; i < n; i++) {
           if (signal.aborted) return;
           let t = i / fps;
           let target: number;
-          if (shots) ({ t, target } = shots[i]);
+          const shot = shots?.[i];
+          if (shot) ({ t, target } = shot);
           else {
             const end = Number.isFinite(v.duration) ? Math.min(v.duration, total) : total;
             if (t >= end) break;
@@ -440,6 +545,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let right = false;
           let blank = false;
           let nothing = false;
+          let sourceWasVideo = false;
           for (let tries = 5; tries && !right; tries--) {
             try {
               if (reader && shots) found = await reader.show(target, shots[i].frame);
@@ -485,6 +591,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
                 blank = false;
               }
             }
+            sourceWasVideo = source === v;
             // A video with transparency leaves the canvas as it was where it is see-through: start every frame from white,
             // as for GIFs, not from the frame before.
             ctx.fillStyle = '#fff';
@@ -502,7 +609,39 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           if (reader?.named && !(found && right) && (sent || i + 1 < n)) continue;
           unseen ||= blank;
           if (!sent) shownFrom = target;
-          const img = ctx.getImageData(0, 0, fw, fh);
+          let img = ctx.getImageData(0, 0, fw, fh);
+          const unproven = !(reader?.named && found);
+          const repeated = !!(unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture));
+          const sameSourceSample = repeated && shot !== undefined && shot.frame === beforeShotFrame;
+          let sameAsBefore = repeated;
+          if (repeated && !sameSourceSample) {
+            const frameStart = shot?.start ?? t;
+            const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
+            let outcome: PresentationOutcome;
+            do {
+              // What was sought while the tab was hidden is sought again when it is in front, from another frame:
+              // a browser need not present the same one twice.
+              if (await untilVisible()) {
+                await seekTo(0);
+                await (reader && shot ? reader.show(target, shot.frame) : seekTo(target));
+              }
+              outcome = await waitForPresentation(frameStart, frameEnd, seekSnapshot);
+            } while (outcome !== 'confirmed' && document.hidden);
+            if (signal.aborted) return;
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, fw, fh);
+            ctx.drawImage(v, 0, 0, fw, fh);
+            img = ctx.getImageData(0, 0, fw, fh);
+            const stillSame = samePixels(img.data, beforePicture!);
+            sameAsBefore = stillSame;
+            // Without the times of the frames, two samples can be of one frame, so a repeat says nothing.
+            if (shots && outcome === 'unconfirmed' && stillSame) doubtful++;
+          }
+          if (unproven && needsPictureCheck) {
+            if (!beforePicture || beforePicture.length !== img.data.length) beforePicture = new Uint8ClampedArray(img.data);
+            else if (!sameAsBefore) beforePicture.set(img.data);
+          } else beforePicture = null;
+          beforeShotFrame = shot?.frame ?? -1;
           post(w, { type: 'frame', data: img.data.buffer, t }, [img.data.buffer]);
           sent++;
         }

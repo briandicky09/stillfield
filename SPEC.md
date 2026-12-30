@@ -314,6 +314,20 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   the frame before the one asked for, above all when the frame rate varies. Chromium names the frame on screen
   (`VideoFrame.timestamp`): the page seeks again until it is the right one, and a `sample-rate` warning counts the
   frames that never came up, share their time with another, or fell between the samples of a rate chosen by hand.
+  When the browser cannot name its frames and the rate used is as high as the fastest rate in the file, the whole
+  picture after the seek is compared exactly with the picture before it, as 32-bit words ending at the first
+  difference. If they are unchanged, the page waits up to 100 ms for a callback generation after this seek whose
+  `mediaTime` is inside the sought frame, which can be its exact start or the position it was sought to, and reads
+  again. The end of the frame is its real end, including a last frame whose container edit ends at its start. An old
+  callback stamp proves nothing. No new presentation is needed when the frame sought is already the one last
+  presented, and a second sample of the same source frame needs no proof and is never doubtful. Every repeat is proved
+  by itself. Browsers present nothing in a hidden tab, so at such a repeat the page waits until the tab is in front,
+  says so, and seeks the frame again from the start of the video. Without `requestVideoFrameCallback`, the page reads
+  again after 10 ms and one animation frame (at most 100 ms) and does not warn only for the missing callback proof.
+  With it, a repeat that is not confirmed and is still unchanged is counted by a `sample-rate` warning instead of
+  calling every frame screened. When the times of the frames are not known, or not where the browser puts them, the
+  page waits and reads again in the same way but does not count: two samples can then be of one frame. The
+  presentation watch is cancelled when the video is released and is not scheduled again after an abort.
   A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
   for each frame; from then on a frame gets one more try. When five tries in a row
   end with a frame not found or a time that no frame has, in a browser that named at least two frames, the page stops

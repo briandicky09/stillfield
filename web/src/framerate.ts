@@ -28,8 +28,10 @@ export interface FrameTimes {
   /** The edit list shows only the frames from `from` up to, not including, `to`. */
   from: number;
   to: number;
-  /** When the last frame shown ends, if the file says so. */
+  /** When the last frame shown ends after any edit-list clipping, if the file says so. */
   end?: number;
+  /** When the last frame's own sample ends before edit-list clipping, if the file says so. */
+  holdEnd?: number;
 }
 
 const MAX_MOOV = 64 << 20;
@@ -216,7 +218,7 @@ function frameTimes({ pts, finalHold }: { pts: Float64Array; finalHold: number }
   while (to > from && pts[to - 1] >= end) to--;
   const at = pts.map((t) => (t - start) / timescale + delay);
   const last = pts.length ? (pts[pts.length - 1] + finalHold - start) / timescale + delay : 0;
-  return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last };
+  return { at, from, to, end: edit ? Math.min(last, delay + edit.length / movieClock) : last, holdEnd: last };
 }
 
 /** Frame durations of the first video track of an MP4 or MOV, in its timescale. */
