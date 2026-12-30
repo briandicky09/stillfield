@@ -299,10 +299,13 @@ area"). Flash Check does the same; IRIS's whole frame mean cannot see counter ph
   the frame before the one asked for, above all when the frame rate varies. Chromium names the frame on screen
   (`VideoFrame.timestamp`): the page seeks again until it is the right one, and a `sample-rate` warning counts the
   frames that never came up, share their time with another, or fell between the samples of a rate chosen by hand.
-  When the browser cannot name its frames, a picture unchanged at an even grid of pixels from the one before the seek is read again after a
-  presentation inside the sought frame, which can be its exact start or the position it was sought to. One confirmed repeat
-  speaks for the identical pictures that follow it. When the first few repeats never agree, the page stops spending the long
-  wait on every one. A repeat the browser never confirms is counted by a `sample-rate` warning instead of calling every frame screened. A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
+  When the browser cannot name its frames, a picture that is the same as the one before the seek (compared at an even
+  grid of pixels) is read again after a presentation inside the sought frame, which can be its exact start or the
+  position it was sought to. One confirmed repeat speaks for the identical pictures that follow it, because a wait at
+  each of them makes a still film several times slower. So a slow seek later in such a run can still hide a single
+  frame. When the first few repeats never agree, the page stops waiting at every one. A repeat the browser never
+  confirms is counted by a `sample-rate` warning instead of calling every frame screened.
+  A frame that never came up is left out, so the one before it is held. Trying again ends after 200 seeks and one more
   for each frame; from then on a frame gets one more try. When five tries in a row
   end with a frame not found or a time that no frame has, in a browser that named at least two frames, the page stops
   checking, asks for the other frames as they come, and a warning counts the frames that could not be checked. Firefox and WebKit do not name frames reliably. There the page
