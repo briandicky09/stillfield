@@ -582,7 +582,7 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             ctx.fillRect(0, 0, fw, fh);
             ctx.drawImage(v, 0, 0, fw, fh);
             img = ctx.getImageData(0, 0, fw, fh);
-            const stillSame = samePixels(img.data, beforePicture);
+            const stillSame = samePixels(img.data, beforePicture!);
             if (!confirmed && stillSame) doubtful++;
             repeatConfirmed = confirmed && stillSame;
             if (confirmed) presentationMisses = 0;
