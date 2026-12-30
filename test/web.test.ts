@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import omggif from 'omggif';
 import type { Page } from 'playwright-core';
 import { OUT, writeClip } from './helpers.ts';
 import { base, browser, dropFile, root } from './web-page.ts';
 import { screen } from '../src/node/screen.ts';
-import omggif from 'omggif';
 
 test('the Before and After canvases have an accessible name', async () => {
   const html = await readFile(join(root, 'index.html'), 'utf8');

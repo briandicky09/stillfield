@@ -553,6 +553,7 @@ async function screenGif(blob: Blob, name: string, signal: AbortSignal): Promise
             if (white.before.wcag231 !== 'pass' || signal.aborted) return false;
             worker?.terminate();
             worker = null;
+            gif.frames.length = 0; // all of them are sent; do not hold the pictures of both runs at once
             const darkGif = decodeGif(bytes, { background: [0, 0, 0] });
             const darkSeq = loopGifFrames(darkGif);
             if (darkGif.frames.length > 1) darkSeq.pop();
