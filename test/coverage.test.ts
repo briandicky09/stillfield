@@ -133,6 +133,53 @@ test('--out writes every report, with or without --json', async () => {
   assert.equal(JSON.parse(readFileSync(one, 'utf8')).media.kind, 'gif');
 });
 
+test('JSON and report files name inputs that could not be screened', async () => {
+  const good = await writeClip('pass-full-2hz', '.gif');
+  const broken = join(OUT, 'broken input %.gif');
+  writeFileSync(broken, 'not a GIF');
+  const batch = runCli([good, broken, '--json']);
+  assert.equal(batch.code, 2, batch.stderr);
+  const rows = JSON.parse(batch.stdout);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].schema, 'stillfield/report@1');
+  assert.equal(rows[0].media.source, good);
+  assert.equal(rows[1].schema, 'stillfield/not-screened@1');
+  assert.equal(rows[1].source, broken);
+  assert.match(rows[1].error, /GIF|header|read/i);
+  assert.equal('verdict' in rows[1], false);
+  assert.equal('wcag231' in rows[1], false);
+
+  const single = runCli([broken, '--json']);
+  assert.equal(single.code, 2, single.stderr);
+  const one = JSON.parse(single.stdout);
+  assert.equal(one.schema, 'stillfield/not-screened@1');
+  assert.equal(one.source, broken);
+
+  const out = join(OUT, 'not-screened-report.json');
+  rmSync(out, { force: true });
+  const written = runCli([good, broken, '--out', out]);
+  assert.equal(written.code, 2, written.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), rows);
+});
+
+test('SARIF names an input that could not be screened', async () => {
+  const good = await writeClip('pass-full-2hz', '.gif');
+  const broken = join(OUT, 'broken input %.gif');
+  writeFileSync(broken, 'not a GIF');
+  const sarifPath = join(OUT, 'not-screened.sarif');
+  rmSync(sarifPath, { force: true });
+  const r = runCli([good, broken, '--sarif', sarifPath, '-q']);
+  assert.equal(r.code, 2, r.stderr);
+  const sarif = JSON.parse(readFileSync(sarifPath, 'utf8'));
+  const result = sarif.runs[0].results.find((x: { ruleId: string }) => x.ruleId === 'not-screened');
+  assert.ok(result, JSON.stringify(sarif.runs[0].results));
+  assert.equal(result.level, 'error');
+  assert.match(result.message.text, /not screened/i);
+  assert.match(result.message.text, /no pass or fail/i);
+  assert.match(result.locations[0].physicalLocation.artifactLocation.uri, /broken%20input%20%25\.gif$/);
+  assert.equal(sarif.runs[0].tool.driver.rules[result.ruleIndex].id, 'not-screened');
+});
+
 test('--fix never overwrites its input and takes --fix-out for one input only', async () => {
   const src = await writeClip('fail-full-4hz', '.gif');
   const copy = join(OUT, 'fix-self.gif');

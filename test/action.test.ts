@@ -278,6 +278,8 @@ test('unreadable files appear in the summary without counting as screened', () =
   assert.equal(r.code, 2, r.stdout + r.stderr);
   assert.match(r.summary, /Screened 0 files/);
   assert.match(r.summary, /broken\.gif.*NOT SCREENED/);
+  const sarif = JSON.parse(readFileSync(join(dir, 'stillfield.sarif'), 'utf8'));
+  assert.ok(sarif.runs[0].results.some((x: { ruleId: string; level: string }) => x.ruleId === 'not-screened' && x.level === 'error'));
 });
 
 test('a slow log reader receives every Action annotation', async () => {
