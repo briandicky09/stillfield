@@ -395,20 +395,20 @@ test('dropping several files says only the first was screened, naming it', async
 test('a transparent GIF that flashes only on a dark background fails in the page without mentioning --background', async () => {
   const makeTransparentGif = (flashing: boolean): Uint8Array => {
     const buf = new Uint8Array(1 << 20);
-    const g = new omggif.GifWriter(buf as unknown as number[], 64, 64, { loop: 0 });
+    const g = new omggif.GifWriter(buf as unknown as number[], 200, 200, { loop: 0 });
     const palette = [0x000000, 0xffffff, 0xff0000, 0x808080];
-    const px = new Array(64 * 64);
+    const px = new Array(200 * 200);
     for (let i = 0; i < (flashing ? 8 : 4); i++) {
       // Flashing: alternates solid white (1) with transparent (1, rendered as white over white and #000000 over dark).
       // Non-flashing sticker: stays solid grey (3) with a tiny transparent corner that never flashes.
       if (flashing) {
         const isTransparent = i % 2 === 1;
         px.fill(1);
-        g.addFrame(0, 0, 64, 64, px, { palette, delay: 12, disposal: 2, transparent: isTransparent ? 1 : undefined });
+        g.addFrame(0, 0, 200, 200, px, { palette, delay: 12, disposal: 2, transparent: isTransparent ? 1 : undefined });
       } else {
         px.fill(3);
         px[0] = 0;
-        g.addFrame(0, 0, 64, 64, px, { palette, delay: 20, disposal: 2, transparent: 0 });
+        g.addFrame(0, 0, 200, 200, px, { palette, delay: 20, disposal: 2, transparent: 0 });
       }
     }
     return buf.slice(0, g.end());
