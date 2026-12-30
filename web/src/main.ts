@@ -504,9 +504,30 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
             signal.throwIfAborted();
           }
         };
+        // Browsers present nothing while the tab is hidden, so nothing can be confirmed there.
+        const untilVisible = async (): Promise<boolean> => {
+          if (!document.hidden) return false;
+          const title = $('busy-title').textContent;
+          $('busy-title').textContent = 'Waiting until this tab is in front';
+          await new Promise<void>((resolve, reject) => {
+            const change = () => {
+              if (document.hidden) return;
+              document.removeEventListener('visibilitychange', change);
+              resolve();
+            };
+            document.addEventListener('visibilitychange', change);
+            signal.addEventListener('abort', () => {
+              document.removeEventListener('visibilitychange', change);
+              reject(signal.reason);
+            }, { once: true });
+          });
+          $('busy-title').textContent = title;
+          return true;
+        };
         // Doubtful repeats matter only where the page would otherwise call every frame read. Sampling already says
-        // what it can miss, and a browser that names its pictures is checked by those names.
-        const needsPictureCheck = !!(rate && rate.maxFps <= fps * 1.001);
+        // what it can miss, and a browser that names its pictures is checked by those names. Without the times of the
+        // frames there is nothing to hold a presentation against.
+        const needsPictureCheck = !!(shots && rate && rate.maxFps <= fps * 1.001);
         let beforePicture: Uint8ClampedArray | null = null;
         let beforeShotFrame = -1;
         let doubtful = 0;
@@ -592,12 +613,15 @@ async function screenVideo(blob: Blob, name: string, signal: AbortSignal): Promi
           let img = ctx.getImageData(0, 0, fw, fh);
           const unproven = !(reader?.named && found);
           const repeated = !!(unproven && needsPictureCheck && beforePicture && sourceWasVideo && samePixels(img.data, beforePicture));
-          const sameSourceSample = repeated && shot !== undefined && shot.frame === beforeShotFrame;
+          const sameSourceSample = repeated && shot!.frame === beforeShotFrame;
           let sameAsBefore = repeated;
           if (repeated && !sameSourceSample) {
-            const frameStart = shot?.start ?? t;
-            const frameEnd = shot?.end ?? Math.min(t + 1 / fps, total);
-            const outcome = await waitForPresentation(frameStart, frameEnd, seekSnapshot);
+            let outcome: PresentationOutcome;
+            do {
+              // What was sought while the tab was hidden is sought again when it is in front.
+              if (await untilVisible()) await reader!.show(target, shot!.frame);
+              outcome = await waitForPresentation(shot!.start, shot!.end, seekSnapshot);
+            } while (outcome === 'unconfirmed' && document.hidden);
             if (signal.aborted) return;
             ctx.fillStyle = '#fff';
             ctx.fillRect(0, 0, fw, fh);

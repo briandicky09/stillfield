@@ -234,7 +234,7 @@ test('a presentation time inside the frame confirms repeated pictures', async ()
   assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
 });
 
-test('a presentation clock that never agrees stops costing the long wait', async (t) => {
+test('a presentation clock that never agrees gives a warning', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'stillfield-no-clock-agree-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, 'white.mp4');
@@ -362,6 +362,64 @@ test('a small difference off the old sample grid is still a different picture', 
     Object.defineProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback', { value() { return 1; } });
     Object.defineProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback', { value() {} });
   `, 20000);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.verdict, 'Pass', f.reasons);
+  assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
+});
+
+test('a hidden tab pauses the check of repeated pictures', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-hidden-tab-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'white.mp4');
+  const enc = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=white:s=160x120:r=30', '-t', '1', ...plain(1000), file], { encoding: 'utf8' });
+  assert.equal(enc.status, 0, enc.stderr);
+  const f = await dropFile(file, undefined, `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+    let hidden = false;
+    let hiddenOnce = false;
+    Object.defineProperty(Document.prototype, 'hidden', { get: () => hidden });
+    const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', {
+      ...time,
+      set(t) {
+        time.set.call(this, t);
+        if (t < 0.4 || hiddenOnce) return;
+        hidden = hiddenOnce = true;
+        setTimeout(() => {
+          const title = document.getElementById('busy-title').textContent;
+          hidden = false;
+          document.dispatchEvent(new Event('visibilitychange'));
+          if (title !== 'Waiting until this tab is in front') throw new Error('The page did not say that it waits: ' + title);
+        }, 1500);
+      },
+    });
+    // A browser presents nothing while the tab is hidden.
+    const frameCallback = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return frameCallback.call(this, (now, metadata) => {
+        if (hidden) this.requestVideoFrameCallback(callback);
+        else callback(now, metadata);
+      });
+    };
+  `, 30000);
+  assert.deepEqual(f.errors, []);
+  assert.equal(f.verdict, 'Pass', f.reasons);
+  assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
+});
+
+test('repeated samples are not doubted when the times of the frames are not known', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'stillfield-unlisted-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'gentle.webm');
+  const enc = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=160x120:r=30,geq=lum=16+mod(N\\,2)*4:cb=128:cr=128', '-t', '1', ...vp9, file], { encoding: 'utf8' });
+  assert.equal(enc.status, 0, enc.stderr);
+  // Bytes after the last cluster: the list of frames does not count as complete, but the rate is known.
+  writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from([0, 0, 0])]));
+  const f = await dropFile(file, '60', `
+    window.VideoDecoder = undefined;
+    window.VideoFrame = undefined;
+  `, 30000);
   assert.deepEqual(f.errors, []);
   assert.equal(f.verdict, 'Pass', f.reasons);
   assert.doesNotMatch(f.reasons, /could not confirm/, f.reasons);
