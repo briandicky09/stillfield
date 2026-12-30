@@ -218,11 +218,9 @@ The rule and every choice behind it are in [SPEC.md](SPEC.md), with quotes from 
   and other Chromium browsers it checks which frame each seek showed and warns with the number of frames that were not
   read or could not be checked. When frames are hard to reach, this can take two to three times as many seeks. Firefox
   and WebKit do not say which frame they show; there it warns when the frame rate is unknown or, at its fastest, above
-  60 fps or above the typical rate. When a seek first shows the picture before it, the page compares the whole picture
-  exactly, waits for a new presentation of the frame it asked for, and reads again; a frame already on screen and a second
-  sample of the same source frame need no new presentation. In the 3 minute forced-fallback Chromium still film, proving
-  each repeat cost about 15 ms for each repeated frame. A browser without `requestVideoFrameCallback` is read again
-  after 10 ms and one animation frame instead; a browser with it that cannot confirm the repeat is counted in a warning.
+  60 fps or above the typical rate. When a browser that cannot name its frames shows the same picture twice in a row,
+  the page waits for the new frame and reads it again, so a mostly still film takes longer there. If the browser can say
+  when a new frame is up but does not, a warning counts those frames.
   It samples at an even rate, up to 60 fps, when the file does not list its frames,
   when it has too many, or when you choose a rate. A longer video gets a warning too. The command line reads every
   frame with its own timestamps.
