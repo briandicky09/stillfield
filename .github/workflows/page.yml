@@ -1,4 +1,4 @@
-# Puts the page of the newest release on the branch gh-pages, and checks the live page against it.
+# Puts the page of the release marked as latest on the branch gh-pages, and checks the live page against it.
 name: Page
 
 on:
@@ -22,8 +22,8 @@ jobs:
     outputs:
       tag: ${{ steps.release.outputs.tag }}
     steps:
-      # Always the newest release, so that an older one published later cannot put the page back.
-      - name: Find the newest release
+      # The release GitHub marks as latest, also when another one was published just now.
+      - name: Find the latest release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,6 +70,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
+          # The build must not bring its own git settings to the push.
+          rm -rf "$RUNNER_TEMP/page/.git"
           git ls-files -z -- ':!docs' ':!.nojekyll' | xargs -0 rm -f --
           cp -R "$RUNNER_TEMP/page/." .
           git add -A
