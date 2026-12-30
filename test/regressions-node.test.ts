@@ -486,6 +486,13 @@ test('an error that ffmpeg prints right after its progress line is not lost', { 
   const expected = await screen(file);
   assert.match(JSON.stringify(expected.reasons), /ffmpeg reported damaged or missing data/);
   process.env.FFMPEG_PATH = busy;
-  const strip = (reasons: unknown) => JSON.stringify(reasons).replace(/0x[0-9a-f]+/g, '');
-  for (let i = 0; i < 5; i++) assert.equal(strip((await screen(file)).reasons), strip(expected.reasons));
+  // ffmpeg chooses whether the input error stands alone or is written into a frame line. Keep the
+  // product's counts, levels and times exact, but not that threading detail or a component label.
+  const strip = (reasons: unknown) => JSON.stringify(reasons, (_key, value) =>
+    typeof value === 'string' ? value.replace(/\(1 message, first: .*\); frames/, '(1 message); frames') : value);
+  for (let i = 0; i < 5; i++) {
+    const report = await screen(file);
+    assert.match(JSON.stringify(report.reasons), /File ended prematurely/);
+    assert.equal(strip(report.reasons), strip(expected.reasons));
+  }
 });
