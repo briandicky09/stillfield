@@ -294,7 +294,7 @@ test('the exact-end last repeat uses its real hold in the seeking fallback', asy
   const root = mkdtempSync(join(tmpdir(), 'stillfield-end-repeat-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, 'end.mp4');
-  const lum = '16+200*if(eq(N\\,24)\\,1\\,mod(N\\,2))*eq(X\\,1)*eq(Y\\,0)';
+  const lum = 'if(eq(N\\,24)\\,20\\,16+mod(N\\,2)*4)';
   const enc = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=black:s=160x120:r=25,geq=lum=${lum}:cb=128:cr=128`, '-t', '1', ...plain(1000), '-crf', '0', file], { encoding: 'utf8' });
   assert.equal(enc.status, 0, enc.stderr);
   const bytes = readFileSync(file);
